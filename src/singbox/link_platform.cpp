@@ -5,12 +5,20 @@
 #include "../util/safe_exec.hpp"
 
 #include <chrono>
+#include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <thread>
 #include <vector>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 namespace keen_pbr3 {
 namespace {
@@ -67,16 +75,38 @@ bool xray_alive() {
     return comm && std::getline(comm, text) && text == "xray";
 }
 
+// Stops the xray named in the pid file without start-stop-daemon: SIGTERM, a
+// short wait, then SIGKILL. A restart must not hang on a process that is busy
+// on a swapping router, and must not start a second Xray next to it.
+void terminate_xray(int term_wait_ms, int kill_wait_ms) {
+    std::ifstream input("/tmp/keen-pbr-sx-xray.pid");
+    long pid = 0;
+    if (!(input >> pid) || pid <= 1 || !xray_alive()) return;
+    const auto wait_dead = [&](int ms) {
+        for (int waited = 0; waited < ms; waited += 100) {
+            if (!xray_alive()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return !xray_alive();
+    };
+    ::kill(static_cast<pid_t>(pid), SIGTERM);
+    if (wait_dead(term_wait_ms)) return;
+    ::kill(static_cast<pid_t>(pid), SIGKILL);
+    wait_dead(kill_wait_ms);
+}
+
 bool xray_process(const std::string& action, const std::string& bin, const std::string& config) {
     if (action == "alive") return xray_alive();
     const auto ssd = start_stop_daemon();
     const std::string pid = "/tmp/keen-pbr-sx-xray.pid";
     if (action != "stop") stop_packaged_xray();
     if (action == "stop") {
+        terminate_xray(3000, 3000);
         const auto result = safe_exec_capture_with_timeouts(
             {ssd, "-K", "-p", pid}, safe_exec_timeouts(), true, 0, true, false);
         return result.exit_code == 0 || result.exit_code == 1;
     }
+    terminate_xray(3000, 3000);
     safe_exec_capture_with_timeouts({ssd, "-K", "-p", pid}, safe_exec_timeouts(), true, 0, true, false);
     // xray.json sends warnings and errors to this file. Start each run with an
     // empty one so it stays small on tmpfs.
@@ -173,7 +203,7 @@ SingboxLinkService make_singbox_link_service() {
                 {bin, "version"}, safe_exec_timeouts(), false, std::size_t{2} * 1024U, true, true);
             return result.stdout_output;
         },
-        [] { return ram_total_kib(read_meminfo()); }, wait_interfaces_up);
+        [] { return ram_total_kib(read_meminfo()); }, wait_interfaces_up, sample_xray_process);
 }
 
 }  // namespace keen_pbr3

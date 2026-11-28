@@ -1,7 +1,11 @@
 #pragma once
 
+#include "xray_policy.hpp"
+#include "xray_watchdog.hpp"
+
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -158,7 +162,8 @@ public:
     SingboxLinkService(SingboxPaths paths, SingboxCheck check, KeeneticSyncFn keenetic,
                        SingboxReloadFn reload, SubscriptionDownloadFn download = {},
                        SubscriptionClock clock = {}, CoreProcessFn process = {}, XrayTestFn test = {},
-                       XrayVersionFn version = {}, RamFn ram = {}, InterfaceWaitFn wait = {});
+                       XrayVersionFn version = {}, RamFn ram = {}, InterfaceWaitFn wait = {},
+                       std::function<XraySample()> stats = {});
 
     void set_keenetic_callback(KeeneticSyncFn keenetic) { keenetic_ = std::move(keenetic); }
     void set_proxy(std::string core, std::string xray_bin);
@@ -180,7 +185,31 @@ public:
     // every xrtun, then make sure sing-box is off. proxy.core=sing-box does
     // nothing. There is no fallback to sing-box: on failure the error is kept
     // (core_error) and sing-box stays off. Never throws.
-    CoreStartResult ensure_core_running();
+    // force_restart skips the "already running with this config" shortcut and
+    // starts Xray again (the watchdog's controlled restart).
+    CoreStartResult ensure_core_running(bool force_restart = false);
+
+    // Policy of the generated xray.json. A change shows up as a different file
+    // on the next ensure_core_running(), which restarts Xray with it.
+    void set_xray_policy(const XrayPolicy& policy);
+    void set_watchdog_limits(const XrayWatchdogLimits& limits);
+    // Samples the Xray process (pid, VmRSS, fds). Replaced in tests.
+    using XrayStatsFn = std::function<XraySample()>;
+    void set_xray_stats(XrayStatsFn stats) { xray_stats_ = std::move(stats); }
+
+    struct WatchdogReport {
+        bool acted{false};       // a restart was tried
+        bool throttled{false};   // wanted, held back by the backoff
+        bool ok{true};
+        std::string reason;
+        std::string message;
+        int wait_s{0};
+        XraySample sample;
+    };
+    // One watchdog check. Never switches the core: a failed restart leaves
+    // sing-box off and the error in core_error(), like a failed start.
+    WatchdogReport watchdog_tick(bool group_all_down,
+                                 XrayWatchdog::Clock::time_point now = XrayWatchdog::Clock::now());
     // Stops a sing-box that something else (its own init) started while
     // proxy.core is xray. True when it was running and has been stopped.
     bool stop_stray_singbox();
@@ -188,6 +217,7 @@ public:
     std::string core_error() const;
     // Core, process and interface state for `keen-pbr-sx core status`.
     nlohmann::json core_status() const;
+    bool core_is_xray() const { return core_is_xray_; }
     nlohmann::json preview(const std::string& link) const;
     // Downloads a subscription and returns nodes plus skipped lines. Does not save.
     nlohmann::json preview_subscription(const std::string& url_or_id) const;
@@ -248,6 +278,11 @@ private:
     SubscriptionClock clock_;
     std::string proxy_core_{"sing-box"};
     std::string xray_bin_;
+    XrayPolicy xray_policy_;
+    XrayWatchdog watchdog_;
+    XrayStatsFn xray_stats_;
+    std::atomic<bool> core_ensured_once_{false};
+    std::atomic<bool> core_is_xray_{false};
     std::string xray_config_{"/opt/etc/keen-pbr-sx/xray.json"};
     CoreProcessFn core_process_;
     XrayTestFn xray_test_;
@@ -262,6 +297,7 @@ private:
 };
 
 SingboxLinkService make_singbox_link_service();
+
 std::string sanitize_keenetic_tag(const std::string& name);
 bool safe_interface_name(const std::string& name);
 std::string format_singbox_check_error(int exit_code, bool timed_out, const std::string& output);

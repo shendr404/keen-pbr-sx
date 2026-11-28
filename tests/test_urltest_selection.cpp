@@ -70,3 +70,65 @@ TEST_CASE("balance candidates use only the first healthy priority tier") {
 }
 
 } // namespace keen_pbr3
+
+namespace keen_pbr3 {
+
+TEST_CASE("failover hysteresis: a single failed probe does not switch the group") {
+    auto state = state_for(OutboundType::URLTEST);
+    state.last_results = {{"a", result(true, 30)}, {"b", result(true, 20)}, {"c", result(true, 50)}};
+    state.selected_outbound = select_test_group_outbound(state);
+    REQUIRE(state.selected_outbound == "a");
+
+    // Two failures in a row are needed (the Xray default). The first is held.
+    const auto first = apply_probe_result(state, "a", result(false, 0), 2);
+    CHECK(first.held);
+    CHECK_FALSE(first.went_down);
+    CHECK(first.failures == 1);
+    CHECK(state.last_results.at("a").success);
+    CHECK(select_test_group_outbound(state) == "a");
+
+    // A success in between resets the count.
+    CHECK_FALSE(apply_probe_result(state, "a", result(true, 31), 2).held);
+    CHECK(state.consecutive_failures.at("a") == 0);
+    CHECK(apply_probe_result(state, "a", result(false, 0), 2).held);
+
+    const auto second = apply_probe_result(state, "a", result(false, 0), 2);
+    CHECK_FALSE(second.held);
+    CHECK(second.went_down);
+    CHECK(second.failures == 2);
+    CHECK_FALSE(state.last_results.at("a").success);
+    CHECK(select_test_group_outbound(state) == "b");
+}
+
+TEST_CASE("failover hysteresis: threshold 1 keeps the original behaviour, a new member is down at once") {
+    auto state = state_for(OutboundType::ICMPTEST);
+    state.last_results = {{"a", result(true, 30)}};
+    const auto outcome = apply_probe_result(state, "a", result(false, 0), 1);
+    CHECK_FALSE(outcome.held);
+    CHECK(outcome.went_down);
+    CHECK_FALSE(state.last_results.at("a").success);
+
+    // Never succeeded: nothing to keep, even with a higher threshold.
+    const auto fresh = apply_probe_result(state, "b", result(false, 0), 3);
+    CHECK_FALSE(fresh.held);
+    CHECK_FALSE(fresh.went_down);
+    CHECK_FALSE(state.last_results.at("b").success);
+
+    CHECK(test_group_failure_confirmed(true, 1, 1));
+    CHECK_FALSE(test_group_failure_confirmed(true, 1, 2));
+    CHECK(test_group_failure_confirmed(true, 2, 2));
+    CHECK(test_group_failure_confirmed(false, 1, 5));
+    CHECK(test_group_failure_confirmed(true, 1, 0));  // a bad threshold counts as 1
+}
+
+TEST_CASE("failover hysteresis: with three failures a member survives two bad probes") {
+    auto state = state_for(OutboundType::URLTEST);
+    state.last_results = {{"a", result(true, 30)}, {"b", result(true, 40)}};
+    CHECK(apply_probe_result(state, "a", result(false, 0), 3).held);
+    CHECK(apply_probe_result(state, "a", result(false, 0), 3).held);
+    CHECK(select_test_group_usable_outbounds(state) == std::vector<std::string>{"a", "b"});
+    CHECK(apply_probe_result(state, "a", result(false, 0), 3).went_down);
+    CHECK(select_test_group_usable_outbounds(state) == std::vector<std::string>{"b"});
+}
+
+}  // namespace keen_pbr3

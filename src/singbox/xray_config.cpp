@@ -517,7 +517,37 @@ std::vector<std::string> xray_tun_interfaces(const nlohmann::json& config) {
     return names;
 }
 
-nlohmann::json render_xray_config(const std::vector<SingboxNode>& nodes, bool allow_empty) {
+XrayPolicy sanitize_xray_policy(XrayPolicy policy) {
+    const auto clamp = [](int value, int low, int high) { return value < low ? low : (value > high ? high : value); };
+    policy.handshake_s = clamp(policy.handshake_s, 1, 60);
+    policy.conn_idle_s = clamp(policy.conn_idle_s, 10, 3600);
+    policy.uplink_only_s = clamp(policy.uplink_only_s, 0, 600);
+    policy.downlink_only_s = clamp(policy.downlink_only_s, 0, 600);
+    return policy;
+}
+
+nlohmann::json xray_policy_json(const XrayPolicy& raw) {
+    const auto policy = sanitize_xray_policy(raw);
+    // Names and types follow infra/conf PolicyConfig: levels is a map keyed by
+    // the level number, the timeouts are seconds. Statistics are off so Xray
+    // keeps no counters, and no stats or api service is configured.
+    return {{"levels",
+             {{"0",
+               {{"handshake", policy.handshake_s},
+                {"connIdle", policy.conn_idle_s},
+                {"uplinkOnly", policy.uplink_only_s},
+                {"downlinkOnly", policy.downlink_only_s},
+                {"statsUserUplink", false},
+                {"statsUserDownlink", false}}}}},
+            {"system",
+             {{"statsInboundUplink", false},
+              {"statsInboundDownlink", false},
+              {"statsOutboundUplink", false},
+              {"statsOutboundDownlink", false}}}};
+}
+
+nlohmann::json render_xray_config(const std::vector<SingboxNode>& nodes, bool allow_empty,
+                                  const XrayPolicy& policy) {
     nlohmann::json inbounds = nlohmann::json::array();
     nlohmann::json outbounds = nlohmann::json::array();
     nlohmann::json rules = nlohmann::json::array();
@@ -580,6 +610,7 @@ nlohmann::json render_xray_config(const std::vector<SingboxNode>& nodes, bool al
     return {{"log", {{"loglevel", "warning"}, {"error", kXrayLogPath}, {"access", "none"}}},
             {"inbounds", std::move(inbounds)},
             {"outbounds", std::move(outbounds)},
+            {"policy", xray_policy_json(policy)},
             {"routing", {{"domainStrategy", "AsIs"}, {"rules", std::move(rules)}}}};
 }
 

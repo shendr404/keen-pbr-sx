@@ -37,6 +37,7 @@
 #include "../health/runtime_outbound_state.hpp"
 #include "../health/routing_health_checker.hpp"
 #include "../ipc/control_protocol.hpp"
+#include "../log/event_log.hpp"
 #include "../log/logger.hpp"
 #include "../util/daemon_signals.hpp"
 #include "../util/ipv6_support.hpp"
@@ -293,6 +294,7 @@ Daemon::~Daemon() {
   try {
     accept_posted_control_tasks_.store(false, std::memory_order_release);
     event_loop_active_.store(false, std::memory_order_release);
+    stop_xray_watchdog_thread();
     subscription_executor_.shutdown();
     lifecycle_executor_.shutdown();
     routing_test_executor_.shutdown();
@@ -1134,15 +1136,17 @@ void Daemon::ensure_proxy_core(const char *reason) {
       if (active.proxy->xray_bin) bin = *active.proxy->xray_bin;
     }
     singbox_links_.set_proxy(core, bin);
+    apply_proxy_tuning(active);
     if (core != "xray") return;
     log.info("{}: proxy.core is xray; starting Xray and keeping sing-box off", reason);
     const auto result = singbox_links_.ensure_core_running();
     if (!result.ok) {
       // No silent swap of the core: sing-box stays off and the error is shown
       // as a health issue until Xray works or the core is switched back.
-      log.error("{}: Xray did not start: {}. sing-box stays OFF (no automatic fallback). "
-                "Fix the cause and run `keen-pbr-sx core xray`, or run `keen-pbr-sx core sing-box`.",
-                reason, result.message);
+      log_event(LogLevel::error, keen_pbr3::format(
+          "{}: Xray did not start: {}. sing-box stays OFF (no automatic fallback). "
+          "Fix the cause and run `keen-pbr-sx core xray`, or run `keen-pbr-sx core sing-box`.",
+          reason, result.message));
     } else if (result.changed) {
       log.info("{}: Xray is running with its interfaces up; sing-box is off", reason);
     } else {
@@ -1369,6 +1373,9 @@ void Daemon::handle_ipc_control_socket() {
                             routing_health_report_to_json(routing);
                         result["service"] = build_health_response(service);
                         result["outbounds"] = outbounds;
+                        if (singbox_links_.core_is_xray()) {
+                          result["core"] = singbox_links_.core_status();
+                        }
                         result["issues"] =
                             health_issues_from(service, routing, outbounds);
                         reply = {{"protocol_version", ipc::kControlProtocolVersion},
@@ -2223,6 +2230,9 @@ void Daemon::run() {
 
   scheduler_->schedule_repeating(
       std::chrono::seconds{30}, [this] { guard_stray_singbox(); }, "xray-core-guard");
+  scheduler_->schedule_repeating(
+      std::chrono::seconds{5}, [this] { schedule_xray_watchdog_check(); }, "xray-watchdog-inputs");
+  start_xray_watchdog_thread();
 
   log.info("Daemon control plane running. PID: {}", getpid());
   post_control_task([this] { begin_startup_runtime(); }, "startup-runtime");
@@ -2253,6 +2263,7 @@ void Daemon::run() {
   event_loop_active_.store(false, std::memory_order_release);
   event_loop_thread_id_.store(std::thread::id{}, std::memory_order_relaxed);
   accept_posted_control_tasks_.store(false, std::memory_order_release);
+  best_effort("xray watchdog", [this] { stop_xray_watchdog_thread(); });
   best_effort("executors", [this] {
     subscription_executor_.shutdown();
     lifecycle_executor_.shutdown();

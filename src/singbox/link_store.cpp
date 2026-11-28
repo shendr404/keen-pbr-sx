@@ -1285,12 +1285,13 @@ SingboxStore SingboxLinkService::load_store(const std::string& path) {
 SingboxLinkService::SingboxLinkService(SingboxPaths paths, SingboxCheck check, KeeneticSyncFn keenetic,
                                        SingboxReloadFn reload, SubscriptionDownloadFn download,
                                        SubscriptionClock clock, CoreProcessFn process, XrayTestFn test,
-                                       XrayVersionFn version, RamFn ram, InterfaceWaitFn wait)
+                                       XrayVersionFn version, RamFn ram, InterfaceWaitFn wait,
+                                       std::function<XraySample()> stats)
     : paths_(std::move(paths)), check_(std::move(check)), keenetic_(std::move(keenetic)),
       reload_(std::move(reload)), download_(std::move(download)),
       clock_(clock ? std::move(clock) : now_unix), core_process_(std::move(process)),
       xray_test_(std::move(test)), xray_version_(std::move(version)), ram_(std::move(ram)),
-      interface_wait_(std::move(wait)) {
+      interface_wait_(std::move(wait)), xray_stats_(std::move(stats)) {
     const auto slash = paths_.store.find_last_of('/');
     if (slash != std::string::npos) xray_config_ = paths_.store.substr(0, slash) + "/xray.json";
 }
@@ -1434,7 +1435,7 @@ SingboxApplyResult SingboxLinkService::persist(const SingboxStore& previous, Sin
     if (rewrite_singbox) {
         const auto existing = read_config_object();
         bool remove_file = false;
-        const auto rendered = xray ? render_xray_config(live_nodes, live_nodes.empty())
+        const auto rendered = xray ? render_xray_config(live_nodes, live_nodes.empty(), xray_policy_)
                                    : merge_singbox_config(existing, live_nodes, &remove_file);
         if (!xray && remove_file) {
             preserve_original_config(paths_.singbox_config);
@@ -1931,6 +1932,7 @@ void SingboxLinkService::set_proxy(std::string core, std::string xray_bin) {
     if (!lock) return;
     if (core != "xray") core = "sing-box";
     proxy_core_ = std::move(core);
+    core_is_xray_ = proxy_core_ == "xray";
     xray_bin_ = std::move(xray_bin);
 }
 
@@ -1946,7 +1948,7 @@ std::string SingboxLinkService::core_error() const {
     return core_error_;
 }
 
-CoreStartResult SingboxLinkService::ensure_core_running() {
+CoreStartResult SingboxLinkService::ensure_core_running(bool force_restart) {
     CoreStartResult out;
     // A refresh or a switch may hold the lock for a moment right at boot.
     std::unique_lock<std::mutex> lock(mutation_mutex_, std::try_to_lock);
@@ -1976,12 +1978,12 @@ CoreStartResult SingboxLinkService::ensure_core_running() {
             if (!node.unsupported) live.push_back(node);
         }
         // Throws when nothing can be carried or a node has no outbound.
-        const auto rendered = render_xray_config(live);
+        const auto rendered = render_xray_config(live, false, xray_policy_);
         const auto body = rendered.dump(2);
         const auto interfaces = xray_tun_interfaces(rendered);
         const bool same_file = read_file(xray_config_) == body;
         const bool alive = core_process_ && core_process_("xray", "alive", bin, xray_config_);
-        const bool up = alive && same_file && interface_wait_ && interface_wait_(interfaces, 1000);
+        const bool up = !force_restart && alive && same_file && interface_wait_ && interface_wait_(interfaces, 1000);
         if (!up) {
             if (!same_file) {
                 const auto candidate = candidate_of(xray_config_);
@@ -2011,10 +2013,12 @@ CoreStartResult SingboxLinkService::ensure_core_running() {
             out.changed = true;
         }
         set_error({});
+        core_ensured_once_ = true;
     } catch (const std::exception& error) {
         out.ok = false;
         out.message = error.what();
         set_error(out.message);
+        core_ensured_once_ = true;
         // sing-box stays off: there is no silent swap of the core.
         try {
             if (core_process_ && core_process_("sing-box", "alive", "", "")) core_process_("sing-box", "stop", "", "");
@@ -2032,6 +2036,45 @@ bool SingboxLinkService::stop_stray_singbox() {
     return true;
 }
 
+void SingboxLinkService::set_xray_policy(const XrayPolicy& policy) {
+    std::unique_lock<std::mutex> lock(mutation_mutex_, std::try_to_lock);
+    if (!lock) return;
+    xray_policy_ = sanitize_xray_policy(policy);
+}
+
+void SingboxLinkService::set_watchdog_limits(const XrayWatchdogLimits& limits) {
+    std::lock_guard<std::mutex> guard(status_mutex_);
+    watchdog_.set_limits(limits);
+}
+
+SingboxLinkService::WatchdogReport SingboxLinkService::watchdog_tick(bool group_all_down,
+                                                                     XrayWatchdog::Clock::time_point now) {
+    WatchdogReport report;
+    // Before the first start attempt the daemon is still bringing Xray up.
+    if (!core_is_xray_ || !core_ensured_once_ || !xray_stats_) return report;
+    report.sample = xray_stats_();
+    XrayWatchdogDecision decision;
+    {
+        std::lock_guard<std::mutex> guard(status_mutex_);
+        decision = watchdog_.evaluate(report.sample, group_all_down, now);
+    }
+    report.reason = decision.reason;
+    report.throttled = decision.throttled;
+    report.wait_s = decision.wait_s;
+    if (decision.action != XrayWatchdogAction::restart) return report;
+
+    report.acted = true;
+    const auto result = ensure_core_running(true);
+    report.ok = result.ok;
+    report.message = result.message;
+    std::lock_guard<std::mutex> guard(status_mutex_);
+    const auto unix_time = static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                                         std::chrono::system_clock::now().time_since_epoch())
+                                                         .count());
+    watchdog_.record_restart(now, unix_time, decision.reason, result.ok);
+    return report;
+}
+
 nlohmann::json SingboxLinkService::core_status() const {
     nlohmann::json status{{"core", proxy_core_},
                           {"xray_bin", resolve_xray_binary(xray_bin_)},
@@ -2039,6 +2082,24 @@ nlohmann::json SingboxLinkService::core_status() const {
                           {"singbox_running", core_process_ ? core_process_("sing-box", "alive", "", "") : false},
                           {"error", core_error()},
                           {"interfaces", nlohmann::json::array()}};
+    {
+        const auto sample = xray_stats_ ? xray_stats_() : XraySample{};
+        std::lock_guard<std::mutex> guard(status_mutex_);
+        nlohmann::json xray{{"pid", sample.pid},
+                            {"rss_kib", sample.rss_kib},
+                            {"swap_kib", sample.swap_kib},
+                            {"memory_kib", sample.memory_kib()},
+                            {"fds", sample.fds},
+                            {"restarts", watchdog_.restarts()},
+                            {"watchdog", watchdog_.limits().enabled},
+                            {"max_rss_kib", watchdog_.limits().max_rss_kib},
+                            {"max_fds", watchdog_.limits().max_fds},
+                            {"last_restart", nullptr}};
+        if (const auto& last = watchdog_.last_restart()) {
+            xray["last_restart"] = {{"reason", last->reason}, {"unix_time", last->unix_time}, {"ok", last->ok}};
+        }
+        status["xray"] = std::move(xray);
+    }
     try {
         for (const auto& node : read().nodes) {
             status["interfaces"].push_back(
@@ -2114,7 +2175,7 @@ SingboxApplyResult SingboxLinkService::switch_core(const std::string& requested,
     }
     // render_xray_config throws when a carried node has no outbound or nothing
     // would be carried at all. Nothing has been touched yet.
-    const auto rendered = requested == "xray" ? render_xray_config(live)
+    const auto rendered = requested == "xray" ? render_xray_config(live, false, xray_policy_)
                                               : merge_singbox_config(read_config_object(), live, nullptr);
     std::vector<std::string> new_interfaces;
     if (requested == "xray") {
@@ -2225,6 +2286,8 @@ SingboxApplyResult SingboxLinkService::switch_core(const std::string& requested,
         throw;
     }
     proxy_core_ = requested;
+    core_is_xray_ = requested == "xray";
+    if (core_is_xray_) core_ensured_once_ = true;
     xray_bin_ = bin;
     {
         std::lock_guard<std::mutex> guard(status_mutex_);

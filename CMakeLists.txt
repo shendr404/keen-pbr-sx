@@ -267,6 +267,7 @@ endfunction()
 set(SOURCES
   src/auth/password.cpp
   src/log/logger.cpp
+  src/log/event_log.cpp
   src/log/trace.cpp
   src/http/http_client.cpp
   src/http/http_transport.cpp
@@ -319,6 +320,8 @@ set(SOURCES
   src/singbox/link_store.cpp
   src/singbox/link_platform.cpp
   src/singbox/xray_config.cpp
+  src/singbox/xray_watchdog.cpp
+  src/singbox/proxy_tuning.cpp
   src/health/health_issues.cpp
   src/health/service_health.cpp
   src/health/runtime_interface_inventory.cpp

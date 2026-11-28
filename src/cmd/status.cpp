@@ -1,5 +1,6 @@
 #include "status.hpp"
 
+#include "core_cmd.hpp"
 #include "../config/routing_state.hpp"
 #include "../health/host_health_warnings.hpp"
 #include "../health/routing_health_checker.hpp"
@@ -18,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,6 +68,8 @@ struct DaemonHealthDetails {
     std::optional<api::HealthResponse> service;
     std::optional<api::RuntimeOutboundsResponse> outbounds;
     std::optional<api::HealthIssuesResponse> issues;
+    // core_status() of the proxy core, present when the core is Xray.
+    std::optional<nlohmann::json> core;
 };
 
 template <typename T>
@@ -644,6 +648,14 @@ void print_services_section(const DaemonHealthDetails& details) {
     }
 }
 
+void print_core_section(const DaemonHealthDetails& details) {
+    if (!details.core) return;
+    std::cout << "\nProxy core:\n";
+    std::istringstream lines(format_core_status(*details.core));
+    std::string line;
+    while (std::getline(lines, line)) std::cout << "  " << line << "\n";
+}
+
 void print_issues_section(const api::HealthIssuesResponse& issues) {
     if (issues.issues.empty()) return;
     std::cout << "\nIssues:\n";
@@ -730,6 +742,7 @@ int render_status_report(const Config& config,
     if (details) {
         print_kernel_section(*details);
         print_services_section(*details);
+        print_core_section(*details);
     }
     if (details && details->issues) {
         // The daemon's issue list already carries the host warnings.
@@ -938,6 +951,9 @@ int run_status_command(const Config& config, const std::string& config_path,
     details.outbounds =
         optional_from_json<api::RuntimeOutboundsResponse>(daemon_state, "outbounds");
     details.issues = optional_from_json<api::HealthIssuesResponse>(daemon_state, "issues");
+    if (daemon_state.contains("core") && daemon_state.at("core").is_object()) {
+        details.core = daemon_state.at("core");
+    }
     return render_status_report(config, config_path,
                                 routing_health_report_from_json(routing_health), &details);
 }

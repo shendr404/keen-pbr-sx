@@ -170,6 +170,8 @@ keen-pbr-sx core sing-box             # switch back
 
 `status` prints the active core, whether the sing-box and Xray processes are running, each node's TUN interface (`up`, `DOWN`, or `unsupported` for a node the active core cannot carry) and the startup error, if there is one. The exit code is 0 when the active core is running and there is no error, otherwise 1. `--json` prints the same data as JSON.
 
+With the Xray core, `status` adds lines about the process: pid, memory (resident plus swapped out, with the limit), open descriptors (with the limit), the number of watchdog restarts and the reason for the last one. With `--json` this is the `xray` object. The watchdog and its limits are described in [Xray core]({{< relref "/docs/developer/xray-core" >}}#staying-up-under-load).
+
 `xray` and `sing-box` run the same switch as `POST /api/sing-box/core` in the web UI: the Xray version check, the config test, the check of route rules and DNS detours that would be left on an interface that goes away, starting the new core before stopping the old one, and rollback if anything fails. The command prints the new core and the interfaces and exits with 0, or prints the error and exits with 1. `--xray-bin` sets `proxy.xray_bin` for that switch.
 
 The command talks to the service over the root-only control socket (mode 0600, only uid 0 may connect). The REST API and its authentication are not used and are not weakened. The switch itself saves the config through the API subsystem, so `api.enabled` must be on and the service must not run with `--no-api`; otherwise the command fails with `api_unavailable`. See [Xray core]({{< relref "/docs/developer/xray-core" >}}) for what the service does at start.

@@ -3,6 +3,8 @@ add_executable(keen-pbr-sx-tests
   ../src/singbox/link_parser.cpp
   ../src/singbox/link_store.cpp
   ../src/singbox/xray_config.cpp
+  ../src/singbox/xray_watchdog.cpp
+  ../src/singbox/proxy_tuning.cpp
   test_main.cpp
   test_firewall_verifier.cpp
   test_firewall_runtime.cpp
@@ -34,6 +36,7 @@ add_executable(keen-pbr-sx-tests
   test_test_routing.cpp
   test_core_cmd.cpp
   test_xray_real.cpp
+  test_xray_watchdog.cpp
   test_keenetic_dns.cpp
   test_dns_balancer.cpp
   test_dns_check.cpp
@@ -166,6 +169,7 @@ add_executable(keen-pbr-sx-tests
   ../src/firewall/iptables.cpp
   ../src/firewall/ipset_restore_pipe.cpp
   ../src/log/logger.cpp
+  ../src/log/event_log.cpp
   ../src/log/trace.cpp
   ../src/dns/dns_router.cpp
   ../src/dns/dnsmasq_gen.cpp

@@ -6,6 +6,28 @@
 
 namespace keen_pbr3 {
 
+bool test_group_failure_confirmed(bool had_good_result, int failures, int failover_failures) {
+    if (!had_good_result) return true;
+    return failures >= (failover_failures < 1 ? 1 : failover_failures);
+}
+
+ProbeApplyOutcome apply_probe_result(UrltestState& state, const std::string& child_tag,
+                                     const URLTestResult& result, int failover_failures) {
+    ProbeApplyOutcome outcome;
+    const auto previous = state.last_results.find(child_tag);
+    const bool had_good_result = previous != state.last_results.end() && previous->second.success;
+    int& failures = state.consecutive_failures[child_tag];
+    failures = result.success ? 0 : failures + 1;
+    outcome.failures = failures;
+    if (!result.success && !test_group_failure_confirmed(had_good_result, failures, failover_failures)) {
+        outcome.held = true;
+        return outcome;
+    }
+    outcome.went_down = !result.success && had_good_result;
+    state.last_results[child_tag] = result;
+    return outcome;
+}
+
 std::vector<std::string> select_test_group_usable_outbounds(const UrltestState& state) {
     const auto& test_group = state.config;
     if (!test_group.outbound_groups.has_value()) return {};

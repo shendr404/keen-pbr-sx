@@ -656,3 +656,88 @@ TEST_CASE("the stray sing-box guard stops sing-box only while the core is xray")
     CHECK_FALSE(fixture.singbox_alive);
     CHECK(fixture.events == std::vector<std::string>{"sing-box:stop"});
 }
+
+TEST_CASE("watchdog restarts Xray over its limits, backs off, and never starts sing-box") {
+    StartupFixture fixture("keen-pbr-sx-xray-watchdog");
+    fixture.service->set_proxy("xray", "");
+    XraySample sample{true, 777, 50L * 1024L, 0, 200};
+    fixture.service->set_xray_stats([&] { return sample; });
+    XrayWatchdogLimits limits;
+    limits.backoff_s = 120;
+    fixture.service->set_watchdog_limits(limits);
+
+    // The first start attempt has not happened yet: the daemon is still bringing Xray up.
+    const auto t0 = XrayWatchdog::Clock::now();
+    CHECK_FALSE(fixture.service->watchdog_tick(false, t0).acted);
+
+    REQUIRE(fixture.service->ensure_core_running().ok);
+    fixture.events.clear();
+    CHECK_FALSE(fixture.service->watchdog_tick(false, t0).acted);
+    CHECK(fixture.events.empty());
+
+    sample.fds = 2500;
+    const auto restarted = fixture.service->watchdog_tick(false, t0 + std::chrono::seconds(30));
+    CHECK(restarted.acted);
+    CHECK(restarted.ok);
+    CHECK(restarted.reason.find("2500 open file descriptors") != std::string::npos);
+    CHECK(fixture.events == std::vector<std::string>{"xray:start", "wait"});
+    CHECK_FALSE(fixture.singbox_alive);
+
+    // Still over the limit a minute later: held back by the backoff, no second restart.
+    fixture.events.clear();
+    const auto held = fixture.service->watchdog_tick(false, t0 + std::chrono::seconds(90));
+    CHECK_FALSE(held.acted);
+    CHECK(held.throttled);
+    CHECK(fixture.events.empty());
+
+    const auto status = fixture.service->core_status();
+    CHECK(status["xray"]["restarts"] == 1);
+    CHECK(status["xray"]["pid"] == 777);
+    CHECK(status["xray"]["fds"] == 2500);
+    CHECK(status["xray"]["rss_kib"] == 50 * 1024);
+    CHECK(status["xray"]["max_fds"] == 1500);
+    CHECK(status["xray"]["swap_kib"] == 0);
+    CHECK(status["xray"]["memory_kib"] == 50 * 1024);
+    CHECK(status["xray"]["last_restart"]["reason"].get<std::string>().find("2500") != std::string::npos);
+
+    // The sing-box core is never the watchdog's business.
+    StartupFixture other("keen-pbr-sx-xray-watchdog-singbox");
+    other.service->set_proxy("sing-box", "");
+    other.service->set_xray_stats([] { return XraySample{}; });
+    CHECK_FALSE(other.service->watchdog_tick(true, t0).acted);
+    CHECK(other.events.empty());
+}
+
+TEST_CASE("a failed watchdog restart leaves sing-box off and reports the error") {
+    StartupFixture fixture("keen-pbr-sx-xray-watchdog-fail");
+    fixture.service->set_proxy("xray", "");
+    XraySample sample{true, 1, 10L * 1024L, 0, 10};
+    fixture.service->set_xray_stats([&] { return sample; });
+    REQUIRE(fixture.service->ensure_core_running().ok);
+    fixture.singbox_alive = false;
+    fixture.interfaces_up = false;  // the new Xray never brings xrtun up
+    sample = XraySample{};          // and the old one died
+
+    const auto report = fixture.service->watchdog_tick(false, XrayWatchdog::Clock::now());
+    CHECK(report.acted);
+    CHECK_FALSE(report.ok);
+    CHECK(report.message.find("did not bring up xrtun") != std::string::npos);
+    CHECK_FALSE(fixture.singbox_alive);
+    CHECK_FALSE(fixture.service->core_error().empty());
+    CHECK(fixture.service->core_status()["xray"]["last_restart"]["ok"] == false);
+}
+
+TEST_CASE("a changed Xray policy restarts Xray with the new xray.json") {
+    StartupFixture fixture("keen-pbr-sx-xray-policy-change");
+    fixture.service->set_proxy("xray", "");
+    REQUIRE(fixture.service->ensure_core_running().ok);
+    CHECK(nlohmann::json::parse(read_file(fixture.root / "xray.json"))["policy"]["levels"]["0"]["connIdle"] == 120);
+
+    fixture.events.clear();
+    fixture.service->set_xray_policy(XrayPolicy{8, 45, 2, 2});
+    const auto result = fixture.service->ensure_core_running();
+    CHECK(result.ok);
+    CHECK(result.changed);
+    CHECK(fixture.events == std::vector<std::string>{"xray:test", "xray:start", "wait"});
+    CHECK(nlohmann::json::parse(read_file(fixture.root / "xray.json"))["policy"]["levels"]["0"]["connIdle"] == 45);
+}

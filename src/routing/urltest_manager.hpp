@@ -7,6 +7,7 @@
 #include "../util/blocking_executor.hpp"
 #include "../util/traced_mutex.hpp"
 
+#include <chrono>
 #include <functional>
 #include <cstdint>
 #include <map>
@@ -43,8 +44,28 @@ struct UrltestState {
     uint64_t selection_changes{0};
     int scheduler_task_id{-1};
     bool probe_inflight{false};
+    // Failed probes in a row per child. A member with a successful earlier
+    // result is only declared down once this reaches failover_failures.
+    std::map<std::string, int> consecutive_failures;
+    bool confirm_scheduled{false};
     std::uint64_t generation{0};
 };
+
+// Whether a failed probe may take the member's last good result away now.
+// failures is the count including this probe. A member that never succeeded is
+// down at once, and a threshold of 1 keeps the previous behaviour.
+bool test_group_failure_confirmed(bool had_good_result, int failures, int failover_failures);
+
+struct ProbeApplyOutcome {
+    bool held{false};       // a failure kept back; the previous good result stays
+    bool went_down{false};  // a member with a good result is now recorded as failed
+    int failures{0};        // consecutive failed probes including this one
+};
+
+// Records one probe result in state.last_results, applying the failover
+// hysteresis (see test_group_failure_confirmed). Pure: no logging, no locking.
+ProbeApplyOutcome apply_probe_result(UrltestState& state, const std::string& child_tag,
+                                     const URLTestResult& result, int failover_failures);
 
 // Pure selection policy shared by URLTEST and ICMPTEST.
 std::string select_test_group_outbound(const UrltestState& state);
@@ -88,6 +109,13 @@ public:
     void trigger_immediate_test(const std::string& urltest_tag);
     // daemon.ipv6_enabled. False forces URL probes to IPv4.
     void set_ipv6_enabled(bool enabled);
+    // Consecutive failed probes before a member with a good earlier result is
+    // declared down (1 = the first failed probe, the original behaviour). A
+    // held failure schedules a confirming probe soon instead of waiting a full
+    // interval.
+    void set_failover_failures(int failures);
+    // Delay of that confirming probe.
+    void set_confirm_delay(std::chrono::milliseconds delay);
     bool commit_probe_results(const std::string& urltest_tag,
                               std::uint64_t generation,
                               std::map<std::string, URLTestResult> results);
@@ -134,6 +162,8 @@ private:
     std::map<std::string, UrltestState> states_ GUARDED_BY(mutex_);
     std::uint64_t generation_ GUARDED_BY(mutex_){1};
     bool ipv6_enabled_ GUARDED_BY(mutex_){true};
+    int failover_failures_ GUARDED_BY(mutex_){1};
+    std::chrono::milliseconds confirm_delay_ GUARDED_BY(mutex_){std::chrono::seconds{10}};
 };
 
 } // namespace keen_pbr3

@@ -177,5 +177,30 @@ TEST_CASE("generated xray configs pass the real xray run -test") {
         all.push_back(item.node);
     }
     check("all nodes in one config", all);
+
+    // The policy block must pass Xray's own parser at the defaults, at custom
+    // values and at the edges of what proxy.xray_* may be set to.
+    const std::vector<std::pair<std::string, XrayPolicy>> policies{
+        {"default policy", XrayPolicy{}},
+        {"custom policy", XrayPolicy{5, 60, 1, 3}},
+        {"smallest policy", XrayPolicy{1, 10, 0, 0}},
+        {"largest policy", XrayPolicy{60, 3600, 600, 600}},
+        {"out of range policy is clamped", XrayPolicy{0, 5, -4, 99999}},
+    };
+    for (const auto& [name, policy] : policies) {
+        const auto path = dir / ("policy." + std::to_string(++index) + ".json");
+        const auto rendered = render_xray_config({all.front()}, false, policy);
+        REQUIRE(rendered.contains("policy"));
+        CHECK(rendered["policy"]["levels"]["0"]["connIdle"].is_number_integer());
+        CHECK(rendered["policy"]["system"]["statsInboundUplink"] == false);
+        {
+            std::ofstream out(path);
+            out << rendered.dump(2);
+        }
+        const auto result = run_command("'" + xray + "' run -test -format json -c '" + path.string() + "'");
+        INFO(name << ":\n" << result.output);
+        CHECK(result.code == 0);
+        CHECK(result.output.find("Configuration OK") != std::string::npos);
+    }
     std::filesystem::remove_all(dir);
 }

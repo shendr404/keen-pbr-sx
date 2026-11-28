@@ -57,6 +57,34 @@ bool bool_of(const nlohmann::json &object, const char *key) {
 
 }  // namespace
 
+std::string format_xray_process(const nlohmann::json &xray) {
+  std::ostringstream out;
+  const auto number = [&xray](const char *key) -> long long {
+    return xray.contains(key) && xray.at(key).is_number() ? xray.at(key).get<long long>() : 0;
+  };
+  const auto pid = number("pid");
+  if (pid <= 0) {
+    out << "Xray process: not running, restarts by the watchdog: " << number("restarts") << '\n';
+  } else {
+    out << "Xray process: pid " << pid << ", memory " << number("memory_kib") / 1024 << " MiB ("
+        << number("rss_kib") / 1024 << " resident + " << number("swap_kib") / 1024 << " swapped; limit "
+        << number("max_rss_kib") / 1024 << " MiB), open fds " << number("fds") << " (limit " << number("max_fds")
+        << "), watchdog restarts: " << number("restarts") << '\n';
+  }
+  if (xray.contains("watchdog") && xray.at("watchdog").is_boolean() && !xray.at("watchdog").get<bool>()) {
+    out << "Watchdog: off\n";
+  }
+  if (xray.contains("last_restart") && xray.at("last_restart").is_object()) {
+    const auto &last = xray.at("last_restart");
+    out << "Last restart: " << text_of(last, "reason") << (bool_of(last, "ok") ? "" : " (failed)")
+        << ", unix time " << (last.contains("unix_time") && last.at("unix_time").is_number()
+                                  ? last.at("unix_time").get<long long>()
+                                  : 0)
+        << '\n';
+  }
+  return out.str();
+}
+
 std::string format_core_status(const nlohmann::json &status) {
   std::ostringstream out;
   const auto core = text_of(status, "core");
@@ -69,6 +97,9 @@ std::string format_core_status(const nlohmann::json &status) {
   } else {
     out << "sing-box: " << (bool_of(status, "singbox_running") ? "running" : "NOT running") << '\n';
     out << "Xray: " << (bool_of(status, "xray_running") ? "running (unexpected)" : "stopped") << '\n';
+  }
+  if (core == "xray" && status.contains("xray") && status.at("xray").is_object()) {
+    out << format_xray_process(status.at("xray"));
   }
   if (status.contains("interfaces") && status.at("interfaces").is_array()) {
     for (const auto &item : status.at("interfaces")) {

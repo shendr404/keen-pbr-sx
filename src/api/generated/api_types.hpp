@@ -246,6 +246,16 @@ namespace api {
     struct ProxyConfig {
         std::optional<std::string> core;
         std::optional<std::string> xray_bin;
+        std::optional<int64_t> xray_handshake_s;
+        std::optional<int64_t> xray_conn_idle_s;
+        std::optional<int64_t> xray_uplink_only_s;
+        std::optional<int64_t> xray_downlink_only_s;
+        std::optional<bool> xray_watchdog;
+        std::optional<int64_t> xray_max_rss_mb;
+        std::optional<int64_t> xray_max_fds;
+        std::optional<int64_t> xray_watchdog_interval_s;
+        std::optional<int64_t> xray_restart_backoff_s;
+        std::optional<int64_t> failover_failures;
     };
 
     struct Marker {
@@ -1973,12 +1983,32 @@ namespace api {
     inline void from_json(const json & j, ProxyConfig& x) {
         x.core = get_stack_optional<std::string>(j, "core");
         x.xray_bin = get_stack_optional<std::string>(j, "xray_bin");
+        x.xray_handshake_s = get_stack_optional<int64_t>(j, "xray_handshake_s");
+        x.xray_conn_idle_s = get_stack_optional<int64_t>(j, "xray_conn_idle_s");
+        x.xray_uplink_only_s = get_stack_optional<int64_t>(j, "xray_uplink_only_s");
+        x.xray_downlink_only_s = get_stack_optional<int64_t>(j, "xray_downlink_only_s");
+        x.xray_watchdog = get_stack_optional<bool>(j, "xray_watchdog");
+        x.xray_max_rss_mb = get_stack_optional<int64_t>(j, "xray_max_rss_mb");
+        x.xray_max_fds = get_stack_optional<int64_t>(j, "xray_max_fds");
+        x.xray_watchdog_interval_s = get_stack_optional<int64_t>(j, "xray_watchdog_interval_s");
+        x.xray_restart_backoff_s = get_stack_optional<int64_t>(j, "xray_restart_backoff_s");
+        x.failover_failures = get_stack_optional<int64_t>(j, "failover_failures");
     }
 
     inline void to_json(json & j, const ProxyConfig & x) {
         j = json::object();
         j["core"] = x.core;
         j["xray_bin"] = x.xray_bin;
+        j["xray_handshake_s"] = x.xray_handshake_s;
+        j["xray_conn_idle_s"] = x.xray_conn_idle_s;
+        j["xray_uplink_only_s"] = x.xray_uplink_only_s;
+        j["xray_downlink_only_s"] = x.xray_downlink_only_s;
+        j["xray_watchdog"] = x.xray_watchdog;
+        j["xray_max_rss_mb"] = x.xray_max_rss_mb;
+        j["xray_max_fds"] = x.xray_max_fds;
+        j["xray_watchdog_interval_s"] = x.xray_watchdog_interval_s;
+        j["xray_restart_backoff_s"] = x.xray_restart_backoff_s;
+        j["failover_failures"] = x.failover_failures;
     }
 
     inline void to_json(json & j, const Fwmark & x) {

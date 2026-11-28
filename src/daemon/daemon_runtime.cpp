@@ -1,6 +1,8 @@
 #include "daemon.hpp"
 #include "../config/config_defaults.hpp"
 #include "../config/config_writer.hpp"
+#include "../log/event_log.hpp"
+#include "../singbox/proxy_tuning.hpp"
 #include "../util/safe_exec.hpp"
 
 #include <algorithm>
@@ -876,12 +878,13 @@ void Daemon::handle_urltest_selection_change(const std::string& urltest_tag,
 
         auto proposed_selections = applied_selections;
         proposed_selections[urltest_tag] = new_child_tag;
-        log.info("Test group '{}' switch old='{}' new='{}' reason={} conntrack={}",
-                 urltest_tag,
-                 old_child_tag.empty() ? "(none)" : old_child_tag,
-                 new_child_tag.empty() ? "(none)" : new_child_tag,
-                 test_group_switch_reason_name(switch_reason),
-                 delete_conntrack ? "delete" : "preserve");
+        log_event(LogLevel::info, keen_pbr3::format(
+            "Test group '{}' switch old='{}' new='{}' reason={} conntrack={}",
+            urltest_tag,
+            old_child_tag.empty() ? "(none)" : old_child_tag,
+            new_child_tag.empty() ? "(none)" : new_child_tag,
+            test_group_switch_reason_name(switch_reason),
+            delete_conntrack ? "delete-mark" : "preserve"));
         try {
             reconcile_static_routing(&proposed_selections);
             firewall_state_.set_urltest_selection(urltest_tag, new_child_tag);
@@ -909,12 +912,15 @@ void Daemon::handle_urltest_selection_change(const std::string& urltest_tag,
                              urltest_tag);
                 } else if (cleanup_succeeded) {
                     pending_urltest_conntrack_cleanup_.erase(urltest_tag);
-                    log.info("Conntrack cleanup completed after test-group '{}' switch",
-                             urltest_tag);
+                    log_event(LogLevel::info, keen_pbr3::format(
+                        "Test group '{}': conntrack entries of the old path flushed after the switch to '{}'",
+                        urltest_tag, new_child_tag.empty() ? "(none)" : new_child_tag));
                 }
             }
             publish_runtime_state(StatusPublishScope::Outbounds);
-            log.info("Routing policy updated after test-group '{}' switch", urltest_tag);
+            log_event(LogLevel::info, keen_pbr3::format(
+                "Test group '{}': routing updated, selected '{}'", urltest_tag,
+                new_child_tag.empty() ? "(none)" : new_child_tag));
         } catch (const std::exception& e) {
             try {
                 // Routing reconciliation is not atomic at the kernel level:
@@ -990,6 +996,128 @@ bool Daemon::commit_urltest_probe_results(const std::string& urltest_tag,
         "urltest-commit:" + urltest_tag);
 }
 
+void Daemon::apply_proxy_tuning(const Config& config) {
+    const auto tuning = proxy_tuning_from_config(config);
+    singbox_links_.set_xray_policy(tuning.policy);
+    singbox_links_.set_watchdog_limits(tuning.watchdog);
+    std::lock_guard<std::mutex> lock(xray_watchdog_mutex_);
+    xray_tuning_ = tuning;
+}
+
+// True when a test group that carries an Xray TUN has no usable member at all.
+bool Daemon::any_xray_test_group_down() const {
+    if (!urltest_manager_) return false;
+    const auto outbounds = config_.outbounds.value_or(std::vector<Outbound>{});
+    for (const auto& group_outbound : outbounds) {
+        if (group_outbound.type != OutboundType::URLTEST && group_outbound.type != OutboundType::ICMPTEST) continue;
+        bool carries_xray = false;
+        for (const auto& group : group_outbound.outbound_groups.value_or(std::vector<OutboundGroup>{})) {
+            for (const auto& child_tag : outbound_group_tags(group)) {
+                for (const auto& child : outbounds) {
+                    if (child.tag == child_tag && child.type == OutboundType::INTERFACE &&
+                        child.interface.value_or("").rfind("xrtun", 0) == 0) {
+                        carries_xray = true;
+                    }
+                }
+            }
+        }
+        if (!carries_xray) continue;
+        const auto state = urltest_manager_->get_state(group_outbound.tag);
+        if (!state || state->last_results.empty()) continue;
+        if (select_test_group_usable_outbounds(*state).empty()) return true;
+    }
+    return false;
+}
+
+// Loop thread, every 5 s, and cheap: it only copies what the watchdog thread
+// cannot read safely on its own (the test-group state lives with the loop).
+void Daemon::schedule_xray_watchdog_check() {
+    const bool xray = singbox_links_.core_is_xray();
+    xray_group_down_.store(xray && any_xray_test_group_down(), std::memory_order_relaxed);
+}
+
+void Daemon::start_xray_watchdog_thread() {
+    std::lock_guard<std::mutex> lock(xray_watchdog_mutex_);
+    if (xray_watchdog_thread_.joinable()) return;
+    xray_watchdog_stop_ = false;
+    xray_watchdog_thread_ = std::thread([this] { xray_watchdog_loop(); });
+}
+
+void Daemon::stop_xray_watchdog_thread() {
+    {
+        std::lock_guard<std::mutex> lock(xray_watchdog_mutex_);
+        xray_watchdog_stop_ = true;
+    }
+    xray_watchdog_cv_.notify_all();
+    if (xray_watchdog_thread_.joinable()) xray_watchdog_thread_.join();
+}
+
+// The watchdog has its own thread. During the 23:13 outage the daemon sat in D
+// state and the executors were busy with probes, so a check queued behind them
+// never ran. This thread reads /proc, decides and restarts Xray on its own;
+// the only things it shares with the rest of the daemon are atomics and the
+// link service.
+void Daemon::xray_watchdog_loop() {
+    std::unique_lock<std::mutex> lock(xray_watchdog_mutex_);
+    while (!xray_watchdog_stop_) {
+        const auto tuning = xray_tuning_;
+        const auto wait = std::chrono::seconds(std::max(5, tuning.watchdog.interval_s));
+        if (xray_watchdog_cv_.wait_for(lock, wait, [this] { return xray_watchdog_stop_; })) break;
+        const auto current = xray_tuning_;
+        lock.unlock();
+        try {
+            run_xray_watchdog_check(current);
+        } catch (const std::exception& error) {
+            Logger::instance().error("Xray watchdog check failed: {}", error.what());
+        } catch (...) {
+            Logger::instance().error("Xray watchdog check failed: unknown error");
+        }
+        lock.lock();
+    }
+}
+
+void Daemon::run_xray_watchdog_check(const ProxyTuning& tuning) {
+    if (!tuning.xray || !tuning.watchdog.enabled) return;
+    if (core_switch_inflight_.load()) return;
+    singbox_links_.set_watchdog_limits(tuning.watchdog);
+    const auto report = singbox_links_.watchdog_tick(xray_group_down_.load(std::memory_order_relaxed));
+    const auto sample = keen_pbr3::format("pid {}, {} MiB ({} resident + {} swapped), {} fds", report.sample.pid,
+                                          report.sample.memory_kib() / 1024, report.sample.rss_kib / 1024,
+                                          report.sample.swap_kib / 1024, report.sample.fds);
+    if (report.throttled) {
+        if (!xray_watchdog_throttle_logged_.exchange(true)) {
+            log_event(LogLevel::warn, keen_pbr3::format(
+                "Xray watchdog: a restart is wanted ({}; {}) but held back by the backoff for {} s",
+                report.reason, sample, report.wait_s));
+        }
+    } else {
+        xray_watchdog_throttle_logged_ = false;
+    }
+    if (!report.acted) return;
+    if (!report.ok) {
+        log_event(LogLevel::error, keen_pbr3::format(
+            "Xray watchdog: restart because {} ({}) failed: {}. sing-box stays off (no automatic "
+            "fallback); run `keen-pbr-sx core xray` after fixing the cause",
+            report.reason, sample, report.message));
+        return;
+    }
+    log_event(LogLevel::warn, keen_pbr3::format(
+        "Xray watchdog: restarted Xray because {} ({}). sing-box stays off; routing is re-applied",
+        report.reason, sample));
+    post_control_task(
+        [this] {
+            refresh_iproute_and_firewall_runtime(StatusPublishScope::OutboundsAndInterfaces, false);
+            if (urltest_manager_) {
+                for (const auto& outbound : config_.outbounds.value_or(std::vector<Outbound>{})) {
+                    if (outbound.type == OutboundType::URLTEST || outbound.type == OutboundType::ICMPTEST) {
+                        urltest_manager_->trigger_immediate_test(outbound.tag);
+                    }
+                }
+            }
+        },
+        "xray-watchdog-reapply");
+}
+
 void Daemon::register_urltest_outbounds() {
     if (!urltest_manager_) {
         urltest_manager_ = std::make_unique<UrltestManager>(
@@ -1017,6 +1145,7 @@ void Daemon::register_urltest_outbounds() {
     }
     urltest_manager_->set_ipv6_enabled(
         config_.daemon.value_or(DaemonConfig{}).ipv6_enabled.value_or(config_defaults::ipv6_enabled));
+    urltest_manager_->set_failover_failures(proxy_tuning_from_config(config_).failover_failures);
 
     for (const auto& ob : config_.outbounds.value_or(std::vector<Outbound>{})) {
         if (ob.type == OutboundType::URLTEST || ob.type == OutboundType::ICMPTEST) {

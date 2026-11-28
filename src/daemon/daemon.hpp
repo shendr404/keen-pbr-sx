@@ -30,6 +30,7 @@
 #include "../intercept/rebind_backoff.hpp"
 #include "../runtime/runtime_state_machine.hpp"
 #include "../singbox/link_store.hpp"
+#include "../singbox/proxy_tuning.hpp"
 #include "../util/blocking_executor.hpp"
 #include "../util/time_utils.hpp"
 #include "../util/traced_mutex.hpp"
@@ -46,6 +47,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -235,6 +238,18 @@ private:
   // proxy.core=sing-box: does nothing. Never throws.
   void ensure_proxy_core(const char *reason);
   void guard_stray_singbox();
+  // Pushes proxy.* (Xray policy, watchdog limits) into the link service.
+  void apply_proxy_tuning(const Config &config);
+  // Loop thread, every 5 s, cheap: publishes "every Xray test group is down" for
+  // the watchdog thread.
+  void schedule_xray_watchdog_check();
+  // The Xray watchdog runs on its own thread, every proxy.xray_watchdog_interval_s,
+  // so a busy executor or a stuck loop cannot hold it back.
+  void start_xray_watchdog_thread();
+  void stop_xray_watchdog_thread();
+  void xray_watchdog_loop();
+  void run_xray_watchdog_check(const ProxyTuning &tuning);
+  bool any_xray_test_group_down() const;
   void handle_interface_monitor_events(uint32_t events);
   void reconnect_interface_monitor();
   void register_interface_monitor_fd();
@@ -649,6 +664,13 @@ IcmpTester icmp_tester_;
   SingboxLinkService singbox_links_{make_singbox_link_service()};
   std::atomic<bool> subscription_refresh_queued_{false};
   std::atomic<bool> core_switch_inflight_{false};
+  std::atomic<bool> xray_watchdog_throttle_logged_{false};
+  std::atomic<bool> xray_group_down_{false};
+  std::mutex xray_watchdog_mutex_;
+  std::condition_variable xray_watchdog_cv_;
+  bool xray_watchdog_stop_{false};
+  ProxyTuning xray_tuning_;
+  std::thread xray_watchdog_thread_;
   std::atomic<int> core_guard_ticks_{0};
   BlockingExecutor subscription_executor_{1, 1};
 

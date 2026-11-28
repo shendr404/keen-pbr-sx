@@ -102,6 +102,50 @@ With `proxy.core` set to `xray`, the service owns the Xray process:
 
 Edit `proxy.core` through the web UI or `keen-pbr-sx core`. Changing it by hand in `config.json` does not retarget the interface outbounds.
 
+## Staying up under load
+
+These measures come from two outages on 28 November 2026 (18:43 and 23:13). Both followed one pattern. A Discord stream loaded Xray, the `xr_auto` probe (3 tries of 5 s) failed needlessly, and the daemon switched members and flushed every conntrack entry of the group. All clients reconnected at once, each as a new VLESS+Reality connection without mux. Xray kept the old connections for `connIdle` 300 s and grew to 2365–2489 file descriptors and 130–138 MB (much of it in zram swap). The 254 MB router ran out of memory, the daemon hung in D state, and the probe failed with `Resolving timed out` for `www.gstatic.com` because its DNS rode the broken path.
+
+### Xray policy
+
+`xray.json` now carries a level 0 `policy` block: `handshake` 8 s, `connIdle` 120 s (Xray's default is 300), `uplinkOnly` 2 s, `downlinkOnly` 2 s. Statistics (`statsUserUplink`, `statsUserDownlink`, `system.stats*`) are off: they cost memory and CPU and keen-pbr-sx never reads them. The values come from `proxy.xray_handshake_s`, `proxy.xray_conn_idle_s`, `proxy.xray_uplink_only_s` and `proxy.xray_downlink_only_s`. Out-of-range values are clamped (see `docs/openapi.yaml`). A policy change changes `xray.json`, so the next apply (SIGHUP) restarts Xray with the new file after `xray run -test`. The block is checked by the real `xray run -test` in `tests/test_xray_real.cpp` at the defaults, at custom values and at the edges.
+
+### Failover hysteresis
+
+A `urltest` or `icmptest` group declares a member down only after `proxy.failover_failures` failed probes in a row. The default is 2 with `core=xray` and 1 with `core=sing-box`, so sing-box behaves as before. The range is 1 to 10.
+
+- Below the threshold the member keeps its last good result, the group does not switch and conntrack is not flushed. A warning with the failure count goes to the log.
+- Right after the first failure a confirming probe is scheduled 10 s later, so it does not wait for the normal interval.
+- A member that has never succeeded is down at once.
+- Any success resets the count.
+
+### The probe does not depend on tunnel DNS
+
+The probe host (`www.gstatic.com` and the like) is resolved once by the normal resolver and remembered (IPv4 and IPv6 separately). From then on the probe connects to the remembered address through `CURLOPT_RESOLVE` and never touches DNS. Every 10 minutes the address is refreshed: the lookup gets half of the time budget, and when the resolver does not answer the probe goes on with the remembered address and the lookup is not retried for 10 minutes. A failed connection to the remembered address marks it stale, and the next probe refreshes it. One attempt's timeout is capped at 15 s even if the config asks for more.
+
+### The Xray watchdog
+
+The watchdog runs on its own daemon thread, not in a task queue and not in the event loop. During the outage the daemon sat in D state and the executors were busy with probes, so a queued check would not have run. The thread only reads `/proc` and blocks on nothing: the pid comes from `/tmp/keen-pbr-sx-xray.pid`, the name from `/proc/PID/comm`, `VmRSS` and `VmSwap` from `/proc/PID/status`, and the descriptor count from a walk of `/proc/PID/fd`. No child processes and no shared locks. Memory is resident plus swapped out: under swapping `VmRSS` shrinks while the process stays heavy.
+
+A check runs every `proxy.xray_watchdog_interval_s` seconds (default 15). The reasons for a restart, in the order checked:
+
+1. the Xray process is not running;
+2. memory is over `proxy.xray_max_rss_mb` (default 100 MB; strict, exactly at the limit does not restart);
+3. more than `proxy.xray_max_fds` descriptors (default 1500);
+4. a group that leads through `xrtun*` has had no live member for two checks in a row (the probe has already passed the hysteresis).
+
+The restart is controlled: regenerate `xray.json`, `xray run -test`, start, wait for `xrtun`, then re-apply routes and firewall and probe every group at once. The old process gets SIGTERM first and, after 3 s, SIGKILL (up to 3 s more), so the restart cannot hang on a busy process or start a second Xray beside it. Restarts are spaced by `proxy.xray_restart_backoff_s` (default 120 s), doubling after each restart in a row up to one hour. While the pause lasts the reason is logged once and nothing restarts.
+
+**The watchdog never switches the core to sing-box.** If a restart fails, sing-box stays off, the error is recorded in the core state, and the log line asks you to run `keen-pbr-sx core xray` after fixing the cause. `proxy.xray_watchdog: false` turns the watchdog off.
+
+### What `status` shows
+
+`keen-pbr-sx status` has a "Proxy core" section, and `keen-pbr-sx core status` and `core status --json` show an `xray` object: `pid`, `rss_kib`, `swap_kib`, `memory_kib` (the sum), `fds`, `restarts` (by the watchdog), `watchdog` (whether on), `max_rss_kib`, `max_fds` and `last_restart` (`reason`, `unix_time`, `ok`, or `null`).
+
+### Full switch lines
+
+Group switch lines (`old`, `new`, `reason`, conntrack action), conntrack flushes, probe failures, Xray restarts and watchdog actions are written in full to the normal log and to `/tmp/keen-pbr-sx-events.log`. The syslog/ndmc path truncates long lines. The file sits on tmpfs, in RAM, and does not wear flash. It rotates to `.1` at 256 KiB, so it takes at most 512 KiB.
+
 ## Packaging and the RAM warning
 
 Xray is an optional Entware dependency, not a file in this repository. The packages to install are `xray` and `xray-core` (`opkg install xray`). `xray` is the init and config skeleton; `xray-core` is the binary. Detect with `xray version` and show that text on the Sing-box page next to the core control. Below `26.10.17` the switch is refused: that build still used gVisor for TUN. The page explains the refusal. It does not hide the control.
