@@ -187,7 +187,9 @@ TEST_CASE("generated xray configs pass the real xray run -test") {
         {"largest policy", XrayPolicy{60, 3600, 600, 600}},
         {"out of range policy is clamped", XrayPolicy{0, 5, -4, 99999}},
     };
-    for (const auto& [name, policy] : policies) {
+    for (const auto& entry : policies) {
+        const std::string& name = entry.first;
+        const XrayPolicy& policy = entry.second;
         const auto path = dir / ("policy." + std::to_string(++index) + ".json");
         const auto rendered = render_xray_config({all.front()}, false, policy);
         REQUIRE(rendered.contains("policy"));
