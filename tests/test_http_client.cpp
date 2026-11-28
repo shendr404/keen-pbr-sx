@@ -198,3 +198,97 @@ TEST_CASE("url tester stays on IPv4 when IPv6 is disabled and skips fallback for
     REQUIRE(transport->requests.size() == 1);
     CHECK(transport->requests[0].ip_resolve == keen_pbr3::HttpIpResolve::whatever);
 }
+
+namespace {
+// A transport whose resolver can be broken: a request without a resolve entry
+// fails like curl does when DNS rides a dead tunnel.
+class ResolverTransport final : public keen_pbr3::HttpTransport {
+public:
+    std::vector<keen_pbr3::HttpTransportRequest> requests;
+    bool dns_down{false};
+    bool connect_fails{false};
+    keen_pbr3::HttpTransportResponse perform(const keen_pbr3::HttpTransportRequest& value) override {
+        requests.push_back(value);
+        if (value.resolve.empty() && dns_down) {
+            throw keen_pbr3::HttpTransportError("HTTP request failed: Resolving timed out after 2500 milliseconds");
+        }
+        if (connect_fails) {
+            throw keen_pbr3::HttpTransportError("HTTP request failed: Connection timed out after 5000 milliseconds");
+        }
+        keen_pbr3::HttpTransportResponse response{204, {}, {}, std::chrono::microseconds(40000), "192.0.2.7"};
+        return response;
+    }
+};
+}  // namespace
+
+TEST_CASE("probe_target_of reads the host and port and skips address literals") {
+    using keen_pbr3::probe_target_of;
+    REQUIRE(probe_target_of("https://www.gstatic.com/generate_204"));
+    CHECK(probe_target_of("https://www.gstatic.com/generate_204")->host == "www.gstatic.com");
+    CHECK(probe_target_of("https://www.gstatic.com/generate_204")->port == "443");
+    CHECK(probe_target_of("http://Example.test:8080/x?y=1")->host == "example.test");
+    CHECK(probe_target_of("http://Example.test:8080/x?y=1")->port == "8080");
+    CHECK(probe_target_of("http://example.test")->port == "80");
+    CHECK_FALSE(probe_target_of("https://192.0.2.1/x"));
+    CHECK_FALSE(probe_target_of("https://[2001:db8::1]/x"));
+    CHECK_FALSE(probe_target_of("https://user@example.test/x"));
+    CHECK_FALSE(probe_target_of("ftp://example.test/x"));
+}
+
+TEST_CASE("url tester remembers the probe host so a probe does not depend on DNS") {
+    auto transport = std::make_shared<ResolverTransport>();
+    keen_pbr3::URLTester tester(transport);
+    keen_pbr3::RetryConfig retry;
+    retry.attempts = 1;
+    const std::string url = "https://www.gstatic.com/generate_204";
+
+    // First probe: nothing is known, the normal resolver is used.
+    CHECK(tester.test(url, 5, 5000, retry, false).success);
+    REQUIRE(transport->requests.size() == 1);
+    CHECK(transport->requests[0].resolve.empty());
+
+    // From then on the address is pinned, so a dead resolver cannot fail the probe.
+    transport->dns_down = true;
+    CHECK(tester.test(url, 5, 5000, retry, false).success);
+    REQUIRE(transport->requests.size() == 2);
+    CHECK(transport->requests[1].resolve == std::vector<std::string>{"www.gstatic.com:443:192.0.2.7"});
+    CHECK(transport->requests[1].timeout_ms == 5000);
+
+    // A failed connection marks the address for a new lookup. The lookup gets
+    // half of the budget; when the resolver is still down the probe goes on
+    // with the remembered address instead of failing.
+    transport->dns_down = false;
+    transport->connect_fails = true;
+    CHECK_FALSE(tester.test(url, 5, 5000, retry, false).success);
+    CHECK(transport->requests.back().resolve.size() == 1);
+    transport->connect_fails = false;
+    transport->dns_down = true;
+    const auto before = transport->requests.size();
+    const auto recovered = tester.test(url, 5, 5000, retry, false);
+    CHECK(recovered.success);
+    REQUIRE(transport->requests.size() == before + 2);
+    CHECK(transport->requests[before].resolve.empty());
+    CHECK(transport->requests[before].timeout_ms == 2500);
+    CHECK(transport->requests[before + 1].resolve.size() == 1);
+
+    // The resolver is not retried at once: the next probe is pinned right away.
+    CHECK(tester.test(url, 5, 5000, retry, false).success);
+    REQUIRE(transport->requests.size() == before + 3);
+    CHECK(transport->requests.back().resolve.size() == 1);
+
+    // Forgotten hosts are looked up again.
+    tester.forget_probe_hosts();
+    transport->dns_down = false;
+    CHECK(tester.test(url, 5, 5000, retry, false).success);
+    CHECK(transport->requests.back().resolve.empty());
+}
+
+TEST_CASE("url tester bounds the probe timeout") {
+    auto transport = std::make_shared<ResolverTransport>();
+    keen_pbr3::URLTester tester(transport);
+    keen_pbr3::RetryConfig retry;
+    retry.attempts = 1;
+    CHECK(tester.test("https://example.test/x", 1, 600000, retry, false).success);
+    REQUIRE(transport->requests.size() == 1);
+    CHECK(transport->requests[0].timeout_ms == static_cast<long>(keen_pbr3::kMaxUrltestProbeTimeoutMs));
+}
