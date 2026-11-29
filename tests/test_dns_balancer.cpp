@@ -392,6 +392,8 @@ const DnsListenerStats* listener_stats(const DnsBalancerStats& stats, std::uint1
     return nullptr;
 }
 
+const DnsListenerStats* listener_stats(const DnsBalancerStats&&, std::uint16_t) = delete;
+
 const DnsUpstreamStats& upstream_stats(const DnsBalancerStats& stats, std::uint16_t port,
                                        std::size_t index) {
     const DnsListenerStats* listener = listener_stats(stats, port);
@@ -399,6 +401,8 @@ const DnsUpstreamStats& upstream_stats(const DnsBalancerStats& stats, std::uint1
     REQUIRE(index < listener->upstreams.size());
     return listener->upstreams[index];
 }
+
+const DnsUpstreamStats& upstream_stats(const DnsBalancerStats&&, std::uint16_t, std::size_t) = delete;
 
 std::uint64_t count_of(const DnsUpstreamStats& upstream, DnsUpstreamOutcome outcome) {
     return upstream.results[static_cast<std::size_t>(outcome)];
@@ -557,7 +561,8 @@ TEST_CASE("dns balancer stats: queries that cannot be served are dropped and cou
     }));
     ::close(fd);
 
-    const auto* listener = listener_stats(balancer.stats(), kListen);
+    const auto stats = balancer.stats();
+    const auto* listener = listener_stats(stats, kListen);
     REQUIRE(listener != nullptr);
     CHECK(listener->dropped_malformed_udp == 1);
     CHECK(listener->dropped_overload_udp > 0);
@@ -597,11 +602,13 @@ TEST_CASE("dns balancer stats: ten failures in a row make a server failing, an a
     CHECK(balancer.configure({group_of(kListen, {29571})}).empty());
 
     for (std::uint16_t i = 1; i <= 9; ++i) CHECK(rcode_of(udp_ask(kListen, i)) == 2);
-    CHECK(upstream_stats(balancer.stats(), kListen, 0).consecutive_failures == 9);
+    const auto before_failure = balancer.stats();
+    CHECK(upstream_stats(before_failure, kListen, 0).consecutive_failures == 9);
     CHECK(changes.load() == 0);
     CHECK(rcode_of(udp_ask(kListen, 10)) == 2);
     CHECK(wait_until([&] { return changes.load() == 1; }));
-    const auto failing = upstream_stats(balancer.stats(), kListen, 0);
+    const auto failure_stats = balancer.stats();
+    const auto failing = upstream_stats(failure_stats, kListen, 0);
     CHECK(failing.consecutive_failures == 10);
     CHECK(failing.last_failure == DnsUpstreamOutcome::ConnectionRefused);
 
@@ -613,7 +620,8 @@ TEST_CASE("dns balancer stats: ten failures in a row make a server failing, an a
     FakeDns revived(29571, FakeDns::Mode::Answer);
     CHECK(rcode_of(udp_ask(kListen, 12)) == 0);
     CHECK(wait_until([&] { return changes.load() == 2; }));
-    CHECK(upstream_stats(balancer.stats(), kListen, 0).consecutive_failures == 0);
+    const auto recovered_stats = balancer.stats();
+    CHECK(upstream_stats(recovered_stats, kListen, 0).consecutive_failures == 0);
 }
 
 TEST_CASE("dns balancer stats: SERVFAIL answers count as failures of the server") {
@@ -625,7 +633,8 @@ TEST_CASE("dns balancer stats: SERVFAIL answers count as failures of the server"
     CHECK(balancer.configure({group_of(kListen, {29581})}).empty());
     for (std::uint16_t i = 1; i <= 10; ++i) CHECK(rcode_of(udp_ask(kListen, i)) == 2);
     CHECK(wait_until([&] { return changes.load() == 1; }));
-    CHECK(upstream_stats(balancer.stats(), kListen, 0).last_failure == DnsUpstreamOutcome::Servfail);
+    const auto servfail_stats = balancer.stats();
+    CHECK(upstream_stats(servfail_stats, kListen, 0).last_failure == DnsUpstreamOutcome::Servfail);
 }
 
 TEST_CASE("dns balancer stats: the streak of a server is shared by the groups it is in") {

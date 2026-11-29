@@ -91,7 +91,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: ['address,undefined', 'thread']
+        include:
+          - sanitizer: address,undefined
+            cache_id: asan-ubsan
+          - sanitizer: thread
+            cache_id: thread
     steps:
       - uses: actions/checkout@v6
         with:
@@ -104,8 +108,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: sanitizer-v1-${{ matrix.sanitizer }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-          restore-keys: sanitizer-v1-${{ matrix.sanitizer }}-${{ runner.os }}-${{ runner.arch }}-
+          key: sanitizer-v1-${{ matrix.cache_id }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: sanitizer-v1-${{ matrix.cache_id }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and run instrumented unit tests
         env:
           CCACHE_MAXSIZE: 1G
