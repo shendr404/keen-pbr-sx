@@ -408,6 +408,28 @@ struct ApiServer::Impl {
     std::string basic_cache_hash;
     std::chrono::steady_clock::time_point basic_cache_expires{};
     unsigned failed_logins{0};
+    unsigned active_auth_checks{0};
+
+    // Called with auth_mutex held; shared by Basic and login.
+    bool reserve_auth_check() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - failure_window >= std::chrono::minutes(1)) {
+            failure_window = now;
+            failed_logins = 0;
+        }
+        if (failed_logins >= 5 || active_auth_checks >= 1) return false;
+        ++active_auth_checks;
+        return true;
+    }
+    struct AuthCheck {
+        Impl& impl;
+        bool failed{true};
+        ~AuthCheck() {
+            const std::lock_guard lock(impl.auth_mutex);
+            --impl.active_auth_checks;
+            if (failed) ++impl.failed_logins;
+        }
+    };
     std::chrono::steady_clock::time_point failure_window{};
     std::uint64_t security_generation{0};
     std::function<bool(const httplib::Request&)> request_authenticated;
@@ -466,7 +488,9 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
             const std::lock_guard lock(impl_->auth_mutex);
             password_hash = impl_->password_hash;
             security_generation = impl_->security_generation;
+            if (!impl_->reserve_auth_check()) return false;
         }
+        Impl::AuthCheck check{*impl_};
         const auto decoded_value = decode_basic_base64(header.substr(prefix.size()));
         if (!decoded_value) return false;
         const auto& decoded = *decoded_value;
@@ -479,6 +503,7 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
             impl_->basic_cache_hash = header_hash;
             impl_->basic_cache_expires = std::chrono::steady_clock::now() + std::chrono::minutes(5);
         }
+        check.failed = !valid;
         return valid;
     };
     impl_->request_authenticated = request_authenticated;
@@ -486,7 +511,7 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         const auto origin = req.get_header_value("Origin");
         if (origin.empty()) return true;
         const auto host = req.get_header_value("Host");
-        const bool same_origin = origin == "http://" + host;
+        const bool same_origin = origin == "http://" + host || origin == "https://" + host;
         bool auth_enabled = false;
         std::vector<std::string> allowed_origins;
         {
@@ -496,9 +521,7 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         }
         bool allowed = same_origin;
         if (auth_enabled && !allowed) {
-            const bool extension = origin.rfind("chrome-extension://", 0) == 0 ||
-                                   origin.rfind("moz-extension://", 0) == 0;
-            allowed = extension || std::find(allowed_origins.begin(),
+            allowed = std::find(allowed_origins.begin(),
                                               allowed_origins.end(), origin) !=
                                      allowed_origins.end();
         }
@@ -576,27 +599,22 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         try {
             {
                 const std::lock_guard lock(impl_->auth_mutex);
-                const auto now = std::chrono::steady_clock::now();
-                if (now - impl_->failure_window >= std::chrono::minutes(1)) {
-                    impl_->failure_window = now;
-                    impl_->failed_logins = 0;
-                }
-                if (impl_->failed_logins >= 5) {
+                if (!impl_->reserve_auth_check()) {
                     res.status = 429;
                     res.set_header("Retry-After", "60");
                     res.set_content(make_error_json("too many authentication attempts"), "application/json");
                     return;
                 }
             }
+            Impl::AuthCheck check{*impl_};
             const auto body = nlohmann::json::parse(req.body);
             if (!body.contains("password") || !body["password"].is_string() ||
                 !auth::verify_password(body["password"].get<std::string>(), password_hash)) {
-                const std::lock_guard lock(impl_->auth_mutex);
-                ++impl_->failed_logins;
                 res.status = 401;
                 res.set_content(make_error_json("invalid credentials"), "application/json");
                 return;
             }
+            check.failed = false;
             const auto token = auth::random_token();
             const auto expires = std::chrono::system_clock::now() + std::chrono::hours(24);
             {
@@ -637,6 +655,10 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
     }
 
     impl_->host = listen.substr(0, colon);
+    if ((impl_->host == "0.0.0.0" || impl_->host == "::" || impl_->host == "[::]") &&
+        !impl_->auth_enabled) {
+        Logger::instance().warn("API listens on all interfaces without authentication; restrict access with firewall or enable authentication");
+    }
     std::string port_str = listen.substr(colon + 1);
 
     try {

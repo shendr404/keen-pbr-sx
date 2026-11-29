@@ -21,6 +21,9 @@ constexpr std::size_t kBlockingExecutorWorkerStackSize = static_cast<long>(1024)
 
 BlockingExecutor::BlockingExecutor(std::size_t worker_count, std::size_t max_queue_size)
     : max_queue_size_(max_queue_size) {
+    if (worker_count == 0 || max_queue_size == 0) {
+        throw std::invalid_argument("BlockingExecutor requires positive worker and queue counts");
+    }
     worker_starts_.reserve(worker_count);
     workers_.reserve(worker_count);
     try {
@@ -37,17 +40,20 @@ BlockingExecutor::~BlockingExecutor() {
     shutdown();
 }
 
-void BlockingExecutor::shutdown() {
+void BlockingExecutor::shutdown(bool cancel_pending) {
+    std::queue<Task> abandoned;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (shutdown_complete_) {
             return;
         }
         stopping_ = true;
+        if (cancel_pending) queue_.swap(abandoned);
         shutdown_complete_ = true;
     }
     cv_.notify_all();
     space_cv_.notify_all();
+    while (!abandoned.empty()) abandoned.pop();
     for (auto& worker : workers_) {
         pthread_join(worker, nullptr);
     }

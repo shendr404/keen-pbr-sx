@@ -115,6 +115,27 @@ TEST_CASE("API accepts Basic auth and keeps only the newest Bearer session") {
     server.stop();
 }
 
+TEST_CASE("Basic failures share the login rate limit") {
+    ApiConfig config;
+    config.listen = std::string("127.0.0.1:18219");
+    config.authentication = AuthenticationConfig{};
+    config.authentication->enabled = true;
+    config.authentication->password_hash = auth::generate_password_hash("secret");
+    ApiServer server(config);
+    server.get("/api/protected", [] { return std::string("{}"); });
+    server.start();
+    httplib::Client client("127.0.0.1", 18219);
+    for (int i = 0; i < 5; ++i) {
+        const auto result = client.Get("/api/protected", httplib::Headers{{"Authorization", "Basic YWRtaW46d3Jvbmc="}});
+        REQUIRE(result != nullptr);
+        CHECK(result->status == 401);
+    }
+    const auto blocked = client.Post("/api/auth/login", "{\"password\":\"secret\"}", "application/json");
+    REQUIRE(blocked != nullptr);
+    CHECK(blocked->status == 429);
+    server.stop();
+}
+
 TEST_CASE("CORS rejects foreign origins when authentication is disabled") {
     ApiConfig config;
     config.listen = std::string("127.0.0.1:18194");
