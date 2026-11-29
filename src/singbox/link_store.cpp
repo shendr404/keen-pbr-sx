@@ -1401,19 +1401,23 @@ nlohmann::json SingboxLinkService::preview(const std::string& link) const {
 
 SingboxLinkService::ConfigWrite SingboxLinkService::write_checked_config(const nlohmann::json& config) {
     preserve_original_config(paths_.singbox_config);
-    const bool had_config = backup_file(paths_.singbox_config);
-    write_private(paths_.singbox_config, config.dump(2));
+    const auto candidate = candidate_of(paths_.singbox_config);
+    const auto body = config.dump(2);
+    write_private(candidate, body);
     try {
         std::string check_error;
-        const int code = check_ ? check_(paths_.singbox_config, &check_error) : 0;
+        const int code = check_ ? check_(candidate, &check_error) : 0;
         if (code != 0) {
             const bool timed_out = check_error == "timed out";
             throw std::runtime_error(format_singbox_check_error(code, timed_out, check_error));
         }
     } catch (...) {
-        restore_backup(paths_.singbox_config, had_config);
+        ::unlink(candidate.c_str());
         throw;
     }
+    ::unlink(candidate.c_str());
+    const bool had_config = backup_file(paths_.singbox_config);
+    write_private(paths_.singbox_config, body);
     return ConfigWrite{had_config, false};
 }
 
@@ -1451,7 +1455,13 @@ SingboxApplyResult SingboxLinkService::persist(const SingboxStore& previous, Sin
                 const auto candidate = candidate_of(xray_config_);
                 write_private(candidate, body);
                 std::string error;
-                const int code = xray_test_ ? xray_test_(resolve_xray_binary(xray_bin_), candidate, &error) : 0;
+                int code;
+                try {
+                    code = xray_test_ ? xray_test_(resolve_xray_binary(xray_bin_), candidate, &error) : 0;
+                } catch (...) {
+                    ::unlink(candidate.c_str());
+                    throw;
+                }
                 ::unlink(candidate.c_str());
                 if (code != 0) {
                     throw std::runtime_error(error.empty() ? "xray run -test failed" : error);
@@ -1467,9 +1477,10 @@ SingboxApplyResult SingboxLinkService::persist(const SingboxStore& previous, Sin
     }
     const bool store_differs = store_json(previous, true) != store_json(next, true);
     bool wrote_store = false;
+    bool had_store = false;
     try {
         if (store_differs) {
-            backup_file(paths_.store);
+            had_store = backup_file(paths_.store);
             write_store(paths_.store, next);
             wrote_store = true;
         }
@@ -1497,7 +1508,6 @@ SingboxApplyResult SingboxLinkService::persist(const SingboxStore& previous, Sin
         if (sync_keenetic && keenetic_changed && keenetic_) keenetic_(request);
     } catch (const std::exception&) {
         if (wrote_store) {
-            const bool had_store = ::access(backup_of(paths_.store).c_str(), F_OK) == 0;
             restore_backup(paths_.store, had_store);
         }
         if (wrote_config) restore_backup(active_config, written.had_config);
@@ -1526,8 +1536,7 @@ SingboxApplyResult SingboxLinkService::persist(const SingboxStore& previous, Sin
         } catch (const std::exception& error) {
             if (reload_must_succeed) {
                 if (wrote_store) {
-                    const bool had_store = ::access(backup_of(paths_.store).c_str(), F_OK) == 0;
-                    restore_backup(paths_.store, had_store);
+                            restore_backup(paths_.store, had_store);
                 }
                 restore_backup(active_config, written.had_config);
                 throw;

@@ -71,9 +71,9 @@ void URLTester::forget_probe_hosts() {
 }
 
 URLTestResult URLTester::test_once(const std::string& url, uint32_t fwmark, uint32_t timeout_ms,
-                                   HttpIpResolve ip_resolve) {
+                                   HttpIpResolve ip_resolve, const std::function<bool()>& cancelled) {
     const auto target = probe_target_of(url);
-    if (!target) return perform_probe(url, fwmark, timeout_ms, ip_resolve, {}, nullptr);
+    if (!target) return perform_probe(url, fwmark, timeout_ms, ip_resolve, {}, nullptr, cancelled);
 
     std::string pinned;
     bool refresh_due = true;
@@ -98,7 +98,7 @@ URLTestResult URLTester::test_once(const std::string& url, uint32_t fwmark, uint
     std::string primary;
     if (!pinned.empty() && !refresh_due) {
         // The address is known and fresh: no lookup, the probe cannot fail on DNS.
-        auto result = perform_probe(url, fwmark, timeout_ms, ip_resolve, pinned, &primary);
+        auto result = perform_probe(url, fwmark, timeout_ms, ip_resolve, pinned, &primary, cancelled);
         // A failed connection may mean the address went stale. Look it up again
         // on the next probe; if that lookup fails, the old address is used again.
         if (!result.success && !dns_error(result.error)) remember({}, false);
@@ -108,7 +108,7 @@ URLTestResult URLTester::test_once(const std::string& url, uint32_t fwmark, uint
     // the lookup gets half the budget and a resolver failure falls back to it.
     const uint32_t first = pinned.empty() ? timeout_ms : std::max<uint32_t>(1U, timeout_ms / 2U);
     const auto started = std::chrono::steady_clock::now();
-    auto result = perform_probe(url, fwmark, first, ip_resolve, {}, &primary);
+    auto result = perform_probe(url, fwmark, first, ip_resolve, {}, &primary, cancelled);
     if (result.success) {
         remember(primary, true);
         return result;
@@ -120,7 +120,7 @@ URLTestResult URLTester::test_once(const std::string& url, uint32_t fwmark, uint
                              .count();
     const int64_t remaining = static_cast<int64_t>(timeout_ms) - elapsed;
     if (remaining <= 0) return result;
-    auto pinned_result = perform_probe(url, fwmark, static_cast<uint32_t>(remaining), ip_resolve, pinned, &primary);
+    auto pinned_result = perform_probe(url, fwmark, static_cast<uint32_t>(remaining), ip_resolve, pinned, &primary, cancelled);
     if (pinned_result.success) return pinned_result;
     pinned_result.error = result.error + "; with the remembered address " + pinned + ": " + pinned_result.error;
     return pinned_result;
@@ -128,7 +128,7 @@ URLTestResult URLTester::test_once(const std::string& url, uint32_t fwmark, uint
 
 URLTestResult URLTester::perform_probe(const std::string& url, uint32_t fwmark, uint32_t timeout_ms,
                                        HttpIpResolve ip_resolve, const std::string& pinned_address,
-                                       std::string* primary_ip) {
+                                       std::string* primary_ip, const std::function<bool()>& cancelled) {
     URLTestResult result;
     HttpTransportRequest request;
     request.url = url;
@@ -138,6 +138,7 @@ URLTestResult URLTester::perform_probe(const std::string& url, uint32_t fwmark, 
     request.fwmark = fwmark;
     request.max_redirects = 3;
     request.discard_body = true;
+    request.cancelled = cancelled;
     if (!pinned_address.empty()) {
         if (const auto target = probe_target_of(url)) {
             request.resolve.push_back(target->host + ":" + target->port + ":" + pinned_address);
@@ -162,7 +163,7 @@ URLTestResult URLTester::perform_probe(const std::string& url, uint32_t fwmark, 
 }
 
 URLTestResult URLTester::test(const std::string& url, uint32_t fwmark, uint32_t timeout_ms,
-                              const RetryConfig& retry, bool ipv6_enabled) {
+                              const RetryConfig& retry, bool ipv6_enabled, const std::function<bool()>& cancelled) {
     URLTestResult best;
     best.error = "No attempts made";
     const auto attempts = static_cast<uint32_t>(retry.attempts.value_or(1));
@@ -174,16 +175,23 @@ URLTestResult URLTester::test(const std::string& url, uint32_t fwmark, uint32_t 
     // this whole budgeted attempt.
     const uint32_t budget = std::min(timeout_ms == 0 ? 1U : timeout_ms, kMaxUrltestProbeTimeoutMs);
     for (uint32_t attempt = 0; attempt < attempts; ++attempt) {
-        if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(retry.interval_ms.value_or(1000)));
+        if (attempt) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(retry.interval_ms.value_or(1000));
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (cancelled && cancelled()) break;
+                std::this_thread::sleep_until(std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(25)));
+            }
+        }
+        if (cancelled && cancelled()) { best.error = "probe cancelled"; return best; }
         if (!ipv6_enabled) {
-            auto result = test_once(url, fwmark, budget, HttpIpResolve::v4);
+            auto result = test_once(url, fwmark, budget, HttpIpResolve::v4, cancelled);
             if (result.success) return result;
             best.error = result.error;
             continue;
         }
         const uint32_t first_budget = std::max<uint32_t>(1U, budget / 2U);
         const auto started = std::chrono::steady_clock::now();
-        auto result = test_once(url, fwmark, first_budget, HttpIpResolve::whatever);
+        auto result = test_once(url, fwmark, first_budget, HttpIpResolve::whatever, cancelled);
         if (result.success) return result;
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - started)
@@ -192,7 +200,7 @@ URLTestResult URLTester::test(const std::string& url, uint32_t fwmark, uint32_t 
                                    ? int64_t{0}
                                    : static_cast<int64_t>(budget) - elapsed;
         if (remaining > 0 && ipv4_fallback_error(result.error)) {
-            auto ipv4 = test_once(url, fwmark, static_cast<uint32_t>(remaining), HttpIpResolve::v4);
+            auto ipv4 = test_once(url, fwmark, static_cast<uint32_t>(remaining), HttpIpResolve::v4, cancelled);
             if (ipv4.success) return ipv4;
             result.error = ipv4.error;
         }

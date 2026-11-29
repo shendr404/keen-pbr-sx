@@ -449,7 +449,10 @@ bool UrltestManager::queue_probe_unlocked(const std::string& tag,
                                             candidate.max_failed, candidate.packet_interval_ms,
                                             candidate.timeout_ms, candidate.max_rtt_ms)
                         : tester_.test(candidate.url, candidate.fwmark, candidate.timeout_ms,
-                                       candidate.retry, ipv6_enabled);
+                                       candidate.retry, ipv6_enabled, [this, &tag, probe_generation] {
+                                           KPBR_SHARED_LOCK(lock, mutex_);
+                                           return !is_probe_current(tag, probe_generation);
+                                       });
                 } catch (const std::exception& error) {
                     result.error = std::string("probe exception: ") + error.what();
                 } catch (...) {

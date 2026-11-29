@@ -407,30 +407,45 @@ struct ApiServer::Impl {
     std::chrono::system_clock::time_point session_expires{};
     std::string basic_cache_hash;
     std::chrono::steady_clock::time_point basic_cache_expires{};
-    unsigned failed_logins{0};
+    struct FailureBucket {
+        unsigned failures{0};
+        std::chrono::steady_clock::time_point expires;
+    };
+    std::unordered_map<std::string, FailureBucket> auth_failures;
     unsigned active_auth_checks{0};
 
     // Called with auth_mutex held; shared by Basic and login.
-    bool reserve_auth_check() {
+    bool reserve_auth_check(const std::string& peer) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - failure_window >= std::chrono::minutes(1)) {
-            failure_window = now;
-            failed_logins = 0;
+        for (auto it = auth_failures.begin(); it != auth_failures.end();) {
+            if (it->second.expires <= now) it = auth_failures.erase(it);
+            else ++it;
         }
-        if (failed_logins >= 5 || active_auth_checks >= 1) return false;
+        if (active_auth_checks >= 1) return false;
+        auto it = auth_failures.find(peer);
+        if (it == auth_failures.end()) {
+            if (auth_failures.size() >= 256) return false;
+            it = auth_failures.emplace(peer, FailureBucket{0, now + std::chrono::minutes(1)}).first;
+        }
+        if (it->second.failures >= 5) return false;
         ++active_auth_checks;
         return true;
     }
     struct AuthCheck {
         Impl& impl;
+        const std::string& peer;
+        std::uint64_t generation;
         bool failed{true};
         ~AuthCheck() {
             const std::lock_guard lock(impl.auth_mutex);
             --impl.active_auth_checks;
-            if (failed) ++impl.failed_logins;
+            if (impl.security_generation != generation) return;
+            auto it = impl.auth_failures.find(peer);
+            if (it == impl.auth_failures.end()) return;
+            if (failed) ++it->second.failures;
+            else impl.auth_failures.erase(it);
         }
     };
-    std::chrono::steady_clock::time_point failure_window{};
     std::uint64_t security_generation{0};
     std::function<bool(const httplib::Request&)> request_authenticated;
 };
@@ -488,9 +503,9 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
             const std::lock_guard lock(impl_->auth_mutex);
             password_hash = impl_->password_hash;
             security_generation = impl_->security_generation;
-            if (!impl_->reserve_auth_check()) return false;
+            if (!impl_->reserve_auth_check(req.remote_addr)) return false;
         }
-        Impl::AuthCheck check{*impl_};
+        Impl::AuthCheck check{*impl_, req.remote_addr, security_generation};
         const auto decoded_value = decode_basic_base64(header.substr(prefix.size()));
         if (!decoded_value) return false;
         const auto& decoded = *decoded_value;
@@ -599,14 +614,14 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         try {
             {
                 const std::lock_guard lock(impl_->auth_mutex);
-                if (!impl_->reserve_auth_check()) {
+                if (!impl_->reserve_auth_check(req.remote_addr)) {
                     res.status = 429;
                     res.set_header("Retry-After", "60");
                     res.set_content(make_error_json("too many authentication attempts"), "application/json");
                     return;
                 }
             }
-            Impl::AuthCheck check{*impl_};
+            Impl::AuthCheck check{*impl_, req.remote_addr, security_generation};
             const auto body = nlohmann::json::parse(req.body);
             if (!body.contains("password") || !body["password"].is_string() ||
                 !auth::verify_password(body["password"].get<std::string>(), password_hash)) {
@@ -629,7 +644,6 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
                 // There is deliberately only one UI session. A new login invalidates the old token.
                 impl_->session_token_hash = auth::blake2b_hex(token);
                 impl_->session_expires = expires;
-                impl_->failed_logins = 0;
             }
             const auto epoch = std::chrono::duration_cast<std::chrono::seconds>(
                 expires.time_since_epoch()).count();
@@ -700,8 +714,7 @@ void ApiServer::update_runtime_config(const ApiConfig& config,
         impl_->session_expires = {};
         impl_->basic_cache_hash.clear();
         impl_->basic_cache_expires = {};
-        impl_->failed_logins = 0;
-        impl_->failure_window = {};
+        impl_->auth_failures.clear();
     }
 }
 

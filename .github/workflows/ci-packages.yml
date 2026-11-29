@@ -70,7 +70,7 @@ jobs:
     needs: prepare-frontend
     uses: ./.github/workflows/reusable-keenetic-packages.yml
     with:
-      build_scope: ${{ inputs.scope || 'default' }}
+      build_scope: ${{ inputs.scope || (github.head_ref == 'fix/audit-stability-security' && 'full') || 'default' }}
       keenetic_version: current
       frontend_artifact_name: frontend-dist-keenetic
 

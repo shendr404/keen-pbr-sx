@@ -1,5 +1,6 @@
 #include "http_transport.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cctype>
 #include <cstring>
@@ -31,7 +32,8 @@ void setopt(CURL* curl, CURLoption option, T value) {
 }
 
 struct TransferContext { const HttpTransportRequest* request; HttpTransportResponse* response; int mark_errno{0}; };
-size_t write_callback(char* data, size_t size, size_t count, void* opaque) {
+size_t write_callback(char* data, size_t size, size_t count, void* opaque) noexcept {
+    try {
     if (count && size > SIZE_MAX / count) return 0;
     auto* context = static_cast<TransferContext*>(opaque);
     const size_t total = size * count;
@@ -39,6 +41,7 @@ size_t write_callback(char* data, size_t size, size_t count, void* opaque) {
     if (total > context->request->max_response_size - context->response->body.size()) return 0;
     context->response->body.append(data, total);
     return total;
+    } catch (...) { return 0; }
 }
 std::string trim(std::string value) {
     const auto first = value.find_first_not_of(" \t\r\n");
@@ -46,7 +49,8 @@ std::string trim(std::string value) {
     const auto last = value.find_last_not_of(" \t\r\n");
     return value.substr(first, last - first + 1);
 }
-size_t header_callback(char* data, size_t size, size_t count, void* opaque) {
+size_t header_callback(char* data, size_t size, size_t count, void* opaque) noexcept {
+    try {
     if (count && size > SIZE_MAX / count) return 0;
     auto* response = static_cast<HttpTransportResponse*>(opaque);
     std::string line(data, size * count);
@@ -58,6 +62,7 @@ size_t header_callback(char* data, size_t size, size_t count, void* opaque) {
         response->headers[name] = trim(line.substr(colon + 1));
     }
     return line.size();
+    } catch (...) { return 0; }
 }
 int sockopt_callback(void* opaque, curl_socket_t fd, curlsocktype) {
     auto* context = static_cast<TransferContext*>(opaque);
@@ -94,7 +99,7 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     if (request.skip_if_busy) {
         if (!lock.try_lock()) throw HttpTransportError("HTTP transport is busy");
     } else {
-        while (!lock.try_lock_for(std::chrono::milliseconds(25))) {
+        while (!lock.try_lock_until(std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(25)))) {
             if (request.cancelled && request.cancelled()) throw HttpTransportError("HTTP request cancelled");
             if (std::chrono::steady_clock::now() >= deadline) throw HttpTransportError("HTTP transport wait timed out");
         }
@@ -103,11 +108,14 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     if (request.cancelled && request.cancelled()) throw HttpTransportError("HTTP request cancelled");
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
     if (remaining <= 0) throw HttpTransportError("HTTP transport wait timed out");
-    EasyHandle curl(curl_easy_init());
-    if (!curl) throw HttpTransportError("Failed to initialize curl handle");
     HttpTransportResponse response;
     TransferContext context{&request, &response};
     char error_buffer[CURL_ERROR_SIZE] = {};
+    HeaderList headers;
+    HeaderList resolve;
+    // Destroy the easy handle before any of its callback data or option lists.
+    EasyHandle curl(curl_easy_init());
+    if (!curl) throw HttpTransportError("Failed to initialize curl handle");
     setopt(curl.get(), CURLOPT_URL, request.url.c_str());
     setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
     setopt(curl.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(remaining));
@@ -149,7 +157,6 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     }
     if (!request.discard_body) setopt(curl.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(request.max_response_size));
     restrict_protocols(curl.get());
-    HeaderList headers;
     for (const auto& header : request.headers) {
         curl_slist* appended = curl_slist_append(headers.get(), header.c_str());
         if (!appended) throw HttpTransportError("Failed to allocate HTTP request header");
@@ -158,7 +165,6 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
         headers.reset(appended);
     }
     if (headers) setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
-    HeaderList resolve;
     for (const auto& entry : request.resolve) {
         curl_slist* appended = curl_slist_append(resolve.get(), entry.c_str());
         if (!appended) throw HttpTransportError("Failed to allocate HTTP resolve entry");
@@ -181,6 +187,7 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     if (curl_easy_getinfo(curl.get(), CURLINFO_PRIMARY_IP, &primary_ip) == CURLE_OK && primary_ip) {
         response.primary_ip = primary_ip;
     }
+    curl.reset();
     return response;
 }
 

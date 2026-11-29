@@ -295,6 +295,7 @@ Daemon::~Daemon() {
     accept_posted_control_tasks_.store(false, std::memory_order_release);
     event_loop_active_.store(false, std::memory_order_release);
     stop_xray_watchdog_thread();
+    if (urltest_manager_) urltest_manager_->clear();
     subscription_executor_.shutdown();
     lifecycle_executor_.shutdown();
     routing_test_executor_.shutdown();
@@ -2264,6 +2265,7 @@ void Daemon::run() {
   event_loop_thread_id_.store(std::thread::id{}, std::memory_order_relaxed);
   accept_posted_control_tasks_.store(false, std::memory_order_release);
   best_effort("xray watchdog", [this] { stop_xray_watchdog_thread(); });
+  best_effort("cancel urltest", [this] { if (urltest_manager_) urltest_manager_->clear(); });
   best_effort("executors", [this] {
     subscription_executor_.shutdown();
     lifecycle_executor_.shutdown();
