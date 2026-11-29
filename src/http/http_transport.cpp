@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <sys/socket.h>
+#include <thread>
 
 namespace keen_pbr3 {
 namespace {
@@ -20,7 +21,7 @@ using HeaderList = std::unique_ptr<curl_slist, SlistDeleter>;
 // urltest probes mutate their per-transfer response-header maps. All callers
 // use this process-wide transport, so serialize the complete easy-handle
 // lifetime rather than allowing callbacks from separate transfers to overlap.
-std::timed_mutex http_transport_mutex;
+std::mutex http_transport_mutex;
 
 [[noreturn]] void fail(CURLcode code, const char* operation) {
     throw HttpTransportError(std::string(operation) + ": " + curl_easy_strerror(code));
@@ -95,18 +96,19 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     const auto started_wait = std::chrono::steady_clock::now();
     const auto budget = std::chrono::milliseconds(request.timeout_ms > 0 ? request.timeout_ms : 30000);
     const auto deadline = started_wait + budget;
-    std::unique_lock<std::timed_mutex> lock(http_transport_mutex, std::defer_lock);
+    std::unique_lock<std::mutex> lock(http_transport_mutex, std::defer_lock);
     if (request.skip_if_busy) {
         if (!lock.try_lock()) throw HttpTransportError("HTTP transport is busy");
     } else {
-        while (!lock.try_lock_until(std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(25)))) {
+        while (!lock.try_lock()) {
             if (request.cancelled && request.cancelled()) throw HttpTransportError("HTTP request cancelled");
             if (std::chrono::steady_clock::now() >= deadline) throw HttpTransportError("HTTP transport wait timed out");
+            std::this_thread::sleep_until(std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(25)));
         }
     }
 
     if (request.cancelled && request.cancelled()) throw HttpTransportError("HTTP request cancelled");
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
     if (remaining <= 0) throw HttpTransportError("HTTP transport wait timed out");
     HttpTransportResponse response;
     TransferContext context{&request, &response};

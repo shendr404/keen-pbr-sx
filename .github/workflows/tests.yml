@@ -118,4 +118,4 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1
         run: |
-          make -j2 BUILD_JOBS=2 test EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKEEN_PBR_SANITIZER=${{ matrix.sanitizer }}" TEST_ARGS="--test-case-exclude=*crash*"
+          make -j2 BUILD_JOBS=2 test EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKEEN_PBR_SANITIZER=${{ matrix.sanitizer }}" TEST_CRASH_SMOKE=0 TEST_ARGS="--test-case-exclude=*crash*"

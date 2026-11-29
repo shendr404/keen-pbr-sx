@@ -85,7 +85,8 @@ URLTestResult URLTester::test_once(const std::string& url, uint32_t fwmark, uint
             if (ip_resolve == HttpIpResolve::v4) pinned = known.v4;
             else if (ip_resolve == HttpIpResolve::v6) pinned = known.v6;
             else pinned = known.v4.empty() ? known.v6 : known.v4;
-            refresh_due = std::chrono::steady_clock::now() - known.refreshed >= kProbeHostRefresh;
+            refresh_due = known.refreshed == std::chrono::steady_clock::time_point{} ||
+                          std::chrono::steady_clock::now() - known.refreshed >= kProbeHostRefresh;
         }
     }
     const auto remember = [&](const std::string& address, bool refreshed) {

@@ -51,11 +51,13 @@ generate: ## Regenerate src/api/generated/api_types.hpp from docs/openapi.yaml (
 	bash build_scripts/generate_api_types.sh
 
 TEST_ARGS ?=
+# Deliberate fatal-signal smoke tests belong to the non-instrumented job.
+TEST_CRASH_SMOKE ?= 1
 test: ## Build and run unit tests (doctest)
 	cmake -S . -B $(GCC_BUILD_DIR) $(GCC_CMAKE_FLAGS) -DBUILD_TESTS=ON
-	cmake --build $(GCC_BUILD_DIR) --parallel $(BUILD_JOBS) --target keen-pbr-sx keen-pbr-sx-tests crash-diagnostics-smoke
+	cmake --build $(GCC_BUILD_DIR) --parallel $(BUILD_JOBS) --target keen-pbr-sx keen-pbr-sx-tests $(if $(filter 1,$(TEST_CRASH_SMOKE)),crash-diagnostics-smoke)
 	KEEN_PBR_TEST_DNSMASQ="$$(command -v dnsmasq || true)" $(GCC_BUILD_DIR)/tests/keen-pbr-sx-tests $(TEST_ARGS)
-	$(GCC_BUILD_DIR)/tests/crash-diagnostics-smoke
+	$(if $(filter 1,$(TEST_CRASH_SMOKE)),$(GCC_BUILD_DIR)/tests/crash-diagnostics-smoke, @echo 'Crash smoke covered by native doctest job')
 	python3 -m unittest tests/integration/test_case_engine.py
 	python3 -m unittest tests/integration/test_netns_harness.py
 	python3 -m unittest tests/integration/test_integration_modules.py
