@@ -33,7 +33,8 @@ namespace {
 class CrashAwareTaskQueue final : public httplib::TaskQueue {
 public:
     CrashAwareTaskQueue()
-        : delegate_(CPPHTTPLIB_THREAD_POOL_COUNT, CPPHTTPLIB_THREAD_POOL_MAX_COUNT) {}
+        : delegate_(CPPHTTPLIB_THREAD_POOL_COUNT, CPPHTTPLIB_THREAD_POOL_MAX_COUNT,
+                    CPPHTTPLIB_THREAD_POOL_COUNT) {}
 
     bool enqueue(std::function<void()> fn) override {
         return delegate_.enqueue([fn = std::move(fn)]() mutable {
@@ -454,10 +455,10 @@ ApiServerLimits api_server_limits(const ApiConfig& config) {
     ApiServerLimits limits;
     limits.max_request_body_bytes = static_cast<std::size_t>(
         config.max_request_body_bytes.value_or(1024 * 1024));
-    limits.read_timeout_seconds = static_cast<int>(config.read_timeout_seconds.value_or(15));
+    limits.read_timeout_seconds = static_cast<int>(config.read_timeout_seconds.value_or(5));
     limits.write_timeout_seconds = static_cast<int>(config.write_timeout_seconds.value_or(15));
     limits.keep_alive_timeout_seconds = static_cast<int>(
-        config.keep_alive_timeout_seconds.value_or(20));
+        config.keep_alive_timeout_seconds.value_or(5));
     return limits;
 }
 

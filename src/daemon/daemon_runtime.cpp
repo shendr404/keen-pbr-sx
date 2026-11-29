@@ -277,15 +277,16 @@ void Daemon::reconcile_static_routing(
             : &firewall_state_.get_urltest_selections(),
         ipv6_decision.enabled,
         [&interfaces](const Outbound& outbound, int family) {
-            if (family == AF_INET) return true;
-            if (family != AF_INET6 || outbound.gateway6.has_value()) return true;
             const auto interface_name = outbound.interface.value_or("");
             const auto it = std::find_if(
                 interfaces.begin(), interfaces.end(),
                 [&interface_name](const DumpedInterface& interface) {
                     return interface.name == interface_name;
                 });
-            return it != interfaces.end() && interface_has_routed_ipv6(*it);
+            if (it == interfaces.end() || !it->admin_up) return false;
+            if (family == AF_INET) return true;
+            if (family != AF_INET6 || outbound.gateway6.has_value()) return true;
+            return interface_has_routed_ipv6(*it);
         },
         &owned_main_routes);
 
@@ -879,7 +880,7 @@ void Daemon::handle_urltest_selection_change(const std::string& urltest_tag,
         auto proposed_selections = applied_selections;
         proposed_selections[urltest_tag] = new_child_tag;
         log_event(LogLevel::info, keen_pbr3::format(
-            "Test group '{}' switch old='{}' new='{}' reason={} conntrack={}",
+            "Test group '{}' switch requested old='{}' new='{}' reason={} conntrack={}",
             urltest_tag,
             old_child_tag.empty() ? "(none)" : old_child_tag,
             new_child_tag.empty() ? "(none)" : new_child_tag,
@@ -1077,7 +1078,7 @@ void Daemon::xray_watchdog_loop() {
 }
 
 void Daemon::run_xray_watchdog_check(const ProxyTuning& tuning) {
-    if (!tuning.xray || !tuning.watchdog.enabled) return;
+    if (!running_.load(std::memory_order_acquire) || !tuning.xray || !tuning.watchdog.enabled) return;
     if (core_switch_inflight_.load()) return;
     singbox_links_.set_watchdog_limits(tuning.watchdog);
     const auto report = singbox_links_.watchdog_tick(xray_group_down_.load(std::memory_order_relaxed));

@@ -368,7 +368,7 @@ pidof() {
 
 # The daemon starts Xray itself (proxy.core=xray) and leaves it running
 # detached, so the init script has to stop it: with the daemon on stop/kill,
-# and before the daemon on restart (the new daemon starts it again).  The pid
+# and only after the old daemon exits on restart (the new daemon starts it again). The pid
 # file is checked against /proc/PID/comm so a recycled pid is never killed.
 stop_xray() {
     local pid waited=0
@@ -423,6 +423,19 @@ cleanup_after_stop() {
     return 0
 }
 
+wait_for_daemon_stop() {
+    local waited=0
+    while pidof "$PROCS" >/dev/null 2>&1; do
+        if [ "$waited" -ge "$STOP_WAIT_SECONDS" ]; then
+            log_error "keen-pbr-sx is still running; refusing to stop Xray or start a second daemon"
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 0
+}
+
 case "$1" in
     reload)
         signal_service HUP
@@ -432,9 +445,25 @@ case "$1" in
         signal_service SIGUSR1
         exit $?
         ;;
-    start|restart|restartall)
+    restart|restartall)
+        # rc.func's restart cannot be used here: the old daemon's watchdog
+        # must be gone before Xray is stopped and the new daemon is started.
+        ( set -- stop; . /opt/etc/init.d/rc.func ) || exit $?
+        if ! wait_for_daemon_stop; then
+            exit 1
+        fi
+        stop_xray || exit $?
         prepare_start
-        case "$1" in restart|restartall) stop_xray ;; esac
+        ( set -- start; . /opt/etc/init.d/rc.func )
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            [ -x /opt/usr/lib/keen-pbr-sx/interface-forward.sh ] &&
+                /opt/usr/lib/keen-pbr-sx/interface-forward.sh apply || true
+        fi
+        exit "$rc"
+        ;;
+    start)
+        prepare_start
         ;;
     stop|kill)
         prepare_stop
@@ -452,8 +481,12 @@ case "$1" in
             /opt/usr/lib/keen-pbr-sx/interface-forward.sh apply || true
         ;;
     stop|kill)
-        stop_xray
-        cleanup_after_stop
+        if wait_for_daemon_stop; then
+            stop_xray
+            cleanup_after_stop
+        else
+            rc=1
+        fi
         ;;
 esac
 
