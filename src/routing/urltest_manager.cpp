@@ -2,6 +2,7 @@
 
 #include "../config/icmptest_limits.hpp"
 #include "../daemon/scheduler.hpp"
+#include "../log/event_log.hpp"
 #include "../log/logger.hpp"
 
 #include <algorithm>
@@ -128,6 +129,16 @@ void UrltestManager::trigger_immediate_test(const std::string& urltest_tag) {
     queue_probe_unlocked(urltest_tag, "manual");
 }
 
+void UrltestManager::set_failover_failures(int failures) {
+    KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
+    failover_failures_ = failures < 1 ? 1 : failures;
+}
+
+void UrltestManager::set_confirm_delay(std::chrono::milliseconds delay) {
+    KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
+    confirm_delay_ = delay;
+}
+
 void UrltestManager::set_ipv6_enabled(bool enabled) {
     KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
     ipv6_enabled_ = enabled;
@@ -138,6 +149,8 @@ bool UrltestManager::commit_probe_results(const std::string& urltest_tag,
                                           std::map<std::string, URLTestResult> results) {
     std::string new_selected;
     bool selection_changed = false;
+    bool schedule_confirm = false;
+    std::chrono::milliseconds confirm_delay{0};
 
     {
         KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
@@ -193,7 +206,26 @@ bool UrltestManager::commit_probe_results(const std::string& urltest_tag,
             } else {
                 cb_it->second.record_failure(child_tag);
             }
-            state.last_results[child_tag] = result;
+            const auto outcome = apply_probe_result(state, child_tag, result, failover_failures_);
+            const auto error_text = result.error.empty() ? std::string("no error text") : result.error;
+            if (outcome.held) {
+                // One failed probe is not proof the member is down: a loaded
+                // core or a lost packet fails a probe too. The last good result
+                // stays so the group does not switch, and the probe repeats soon.
+                log_event(LogLevel::warn, keen_pbr3::format(
+                    "Test group '{}': probe of '{}' failed ({}/{}): {}. Keeping the previous result; "
+                    "no switch and no conntrack flush until it is confirmed",
+                    urltest_tag, child_tag, outcome.failures, failover_failures_, error_text));
+                if (!state.confirm_scheduled) {
+                    state.confirm_scheduled = true;
+                    schedule_confirm = true;
+                    confirm_delay = confirm_delay_;
+                }
+            } else if (outcome.went_down) {
+                log_event(LogLevel::warn, keen_pbr3::format(
+                    "Test group '{}': '{}' is down after {} failed probes in a row: {}",
+                    urltest_tag, child_tag, outcome.failures, error_text));
+            }
         }
 
         const std::string previous_selected = state.selected_outbound;
@@ -203,6 +235,21 @@ bool UrltestManager::commit_probe_results(const std::string& urltest_tag,
             ++state.selection_changes;
             selection_changed = true;
         }
+    }
+
+    if (schedule_confirm) {
+        // Runs on the daemon control thread (see Daemon::commit_urltest_probe_results).
+        scheduler_.schedule_oneshot(
+            confirm_delay,
+            [this, urltest_tag]() {
+                {
+                    KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
+                    const auto it = states_.find(urltest_tag);
+                    if (it != states_.end()) it->second.confirm_scheduled = false;
+                }
+                queue_probe_unlocked(urltest_tag, "confirm");
+            },
+            "urltest-confirm:" + urltest_tag);
     }
 
     Logger::instance().trace("urltest_commit",

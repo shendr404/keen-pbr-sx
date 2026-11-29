@@ -33,6 +33,9 @@ struct HttpTransportRequest {
     bool skip_if_busy{false};
     std::function<bool()> cancelled;
     HttpIpResolve ip_resolve{HttpIpResolve::whatever};
+    // libcurl CURLOPT_RESOLVE entries ("host:port:address"): the host is not
+    // looked up at all, so the request does not depend on any resolver.
+    std::vector<std::string> resolve;
 };
 
 struct HttpTransportResponse {
@@ -41,6 +44,8 @@ struct HttpTransportResponse {
     // Lower-case names; values belong only to the final response after redirects.
     std::map<std::string, std::string> headers;
     std::chrono::microseconds elapsed{0};
+    // Address of the last connection (libcurl CURLINFO_PRIMARY_IP), if known.
+    std::string primary_ip;
 };
 
 class HttpTransportError : public std::runtime_error {

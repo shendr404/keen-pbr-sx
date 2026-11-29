@@ -149,6 +149,15 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
         headers.reset(appended);
     }
     if (headers) setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
+    HeaderList resolve;
+    for (const auto& entry : request.resolve) {
+        curl_slist* appended = curl_slist_append(resolve.get(), entry.c_str());
+        if (!appended) throw HttpTransportError("Failed to allocate HTTP resolve entry");
+        const auto previous = resolve.release();
+        (void)previous;
+        resolve.reset(appended);
+    }
+    if (resolve) setopt(curl.get(), CURLOPT_RESOLVE, resolve.get());
     const auto started = std::chrono::steady_clock::now();
     const CURLcode result = curl_easy_perform(curl.get());
     response.elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started);
@@ -159,6 +168,10 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     }
     const CURLcode info = curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &response.status_code);
     if (info != CURLE_OK) fail(info, "curl_easy_getinfo(CURLINFO_RESPONSE_CODE)");
+    const char* primary_ip = nullptr;
+    if (curl_easy_getinfo(curl.get(), CURLINFO_PRIMARY_IP, &primary_ip) == CURLE_OK && primary_ip) {
+        response.primary_ip = primary_ip;
+    }
     return response;
 }
 

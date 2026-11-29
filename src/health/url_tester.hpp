@@ -3,8 +3,11 @@
 #include "../config/config.hpp"
 #include "../http/http_transport.hpp"
 
+#include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -12,6 +15,19 @@ namespace keen_pbr3 {
 
 // Keep urltest probe timeouts independent from circuit-breaker cooldowns.
 constexpr uint32_t kDefaultUrltestProbeTimeoutMs = 5000;
+// No probe attempt waits longer than this, whatever the config says: a probe
+// that hangs on a broken path must not hold an executor thread for minutes.
+constexpr uint32_t kMaxUrltestProbeTimeoutMs = 15000;
+// The address of a probe host is looked up again at most this often.
+constexpr auto kProbeHostRefresh = std::chrono::minutes(10);
+
+struct ProbeTarget {
+    std::string host;
+    std::string port;
+};
+// Host and port of an http(s) URL. Empty for an address literal or anything
+// odd, which needs no lookup anyway.
+std::optional<ProbeTarget> probe_target_of(const std::string& url);
 
 struct URLTestResult {
     bool success{false};
@@ -50,10 +66,26 @@ public:
                        uint32_t timeout_ms, const RetryConfig& retry,
                        bool ipv6_enabled = true);
 
+    // Drops the remembered addresses (tests).
+    void forget_probe_hosts();
+
 private:
+    struct HostAddresses {
+        std::string v4;
+        std::string v6;
+        std::chrono::steady_clock::time_point refreshed{};
+    };
     URLTestResult test_once(const std::string& url, uint32_t fwmark,
                             uint32_t timeout_ms, HttpIpResolve ip_resolve);
+    URLTestResult perform_probe(const std::string& url, uint32_t fwmark, uint32_t timeout_ms,
+                                HttpIpResolve ip_resolve, const std::string& pinned_address,
+                                std::string* primary_ip);
     std::shared_ptr<HttpTransport> transport_;
+    // The probe host (www.gstatic.com) is resolved once through the normal
+    // resolver and then remembered. A probe through a broken tunnel must not
+    // fail on a lookup that itself rides that tunnel.
+    std::mutex hosts_mutex_;
+    std::map<std::string, HostAddresses> hosts_;
 };
 
 } // namespace keen_pbr3
