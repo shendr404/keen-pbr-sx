@@ -81,7 +81,11 @@ if(KEEN_PBR_SANITIZER)
   if(NOT KEEN_PBR_SANITIZER MATCHES "^(address,undefined|thread)$")
     message(FATAL_ERROR "Unsupported KEEN_PBR_SANITIZER")
   endif()
-  add_compile_options("-fsanitize=${KEEN_PBR_SANITIZER}" -fno-sanitize-recover=all)
+  # Recoverable UBSan checks emit multiple reports; ASan stays fail-fast.
+  add_compile_options("-fsanitize=${KEEN_PBR_SANITIZER}")
+  if(KEEN_PBR_SANITIZER STREQUAL "address,undefined")
+    add_compile_options(-fsanitize-recover=undefined -fno-sanitize-recover=address)
+  endif()
   add_link_options("-fsanitize=${KEEN_PBR_SANITIZER}")
 endif()
 

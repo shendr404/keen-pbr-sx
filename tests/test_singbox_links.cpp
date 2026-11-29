@@ -43,6 +43,7 @@ TEST_CASE("proxy links parse without putting secrets in the public preview") {
     CHECK(shadowsocks.protocol == "shadowsocks");
     CHECK(shadowsocks.outbound.at("method") == "aes-256-gcm");
     CHECK(shadowsocks.server == "1.2.3.4");
+    CHECK(shadowsocks.outbound.at("password") == "secret");
 
     CHECK_THROWS_WITH(parse_proxy_link("http://example"), "unsupported proxy scheme");
 }
@@ -54,6 +55,8 @@ TEST_CASE("subscriptions accept a base64 list and clash JSON") {
     REQUIRE(nodes.size() == 1);
     CHECK(nodes[0].link.protocol == "vless");
     CHECK(nodes[0].link.server == "server.example");
+    CHECK(nodes[0].link.outbound.at("uuid") == "11111111-1111-1111-1111-111111111111");
+    CHECK(nodes[0].link.name == "A");
 
     const auto clash = R"({
       "proxies": [

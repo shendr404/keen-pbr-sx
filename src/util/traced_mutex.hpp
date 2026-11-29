@@ -19,7 +19,7 @@ public:
     void unlock() RELEASE();
 
 private:
-    std::timed_mutex mutex_;
+    std::mutex mutex_;
 };
 
 class SHARED_CAPABILITY("shared_mutex") TracedSharedMutex {
@@ -38,7 +38,7 @@ public:
     void unlock_shared() RELEASE_SHARED();
 
 private:
-    std::shared_timed_mutex mutex_;
+    std::shared_mutex mutex_;
 };
 
 class SCOPED_CAPABILITY TracedLockGuard {
