@@ -70,4 +70,28 @@ jobs:
           echo "KEEN_PBR_REQUIRE_XRAY=1" >> "$GITHUB_ENV"
 
       - name: Run doctest
-        run: make test
+        run: make -j2 BUILD_JOBS=2 test
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ['address,undefined', 'thread']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev libnl-3-dev libnl-route-3-dev libunwind-dev zlib1g-dev busybox
+      - name: Build and run instrumented unit tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          make -j2 BUILD_JOBS=2 test EXTRA_CMAKE_FLAGS="-DKEEN_PBR_SANITIZER=${{ matrix.sanitizer }}" TEST_ARGS="--test-case-exclude=*crash*"

@@ -531,3 +531,23 @@ TEST_CASE("subscription download does not block reads and excludes concurrent up
     CHECK(background.get().at(0).at("ok") == true);
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("sing-box validation never replaces the live configuration on failure") {
+    const auto root = std::filesystem::temp_directory_path() / "keen-pbr-singbox-candidate-test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    SingboxPaths paths;
+    paths.store = (root / "links.json").string();
+    paths.singbox_config = (root / "config.json").string();
+    std::ofstream(paths.singbox_config) << "{}";
+    SingboxLinkService service(paths, [&](const std::string& candidate, std::string*) {
+        CHECK(candidate != paths.singbox_config);
+        CHECK(read_file(paths.singbox_config) == "{}");
+        CHECK(read_file(candidate).find("a.example") != std::string::npos);
+        return 1;
+    }, [](const KeeneticSyncRequest&) {}, [] { return true; });
+    CHECK_THROWS(service.add_links({"trojan://pw@a.example:443#test"}, {}));
+    CHECK(read_file(paths.singbox_config) == "{}");
+    CHECK_FALSE(std::filesystem::exists(paths.singbox_config + ".candidate"));
+    std::filesystem::remove_all(root);
+}

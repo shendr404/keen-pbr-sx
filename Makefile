@@ -13,7 +13,7 @@ KEEN_PBR_VERSION_RELEASE := $(KEEN_PBR_VERSION)-$(KEEN_PBR_RELEASE)
 # Prefer an explicitly installed compiler when available; C++17 is required.
 GCC_CXX ?= $(shell command -v g++-13 2>/dev/null || command -v g++-12 2>/dev/null || command -v g++ 2>/dev/null || echo g++)
 CLANG_CXX ?= clang++
-COMMON_CMAKE_FLAGS := -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DKEEN_PBR_RELEASE=$(KEEN_PBR_RELEASE)
+COMMON_CMAKE_FLAGS := -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DKEEN_PBR_RELEASE=$(KEEN_PBR_RELEASE) $(EXTRA_CMAKE_FLAGS)
 GCC_CMAKE_FLAGS := -DCMAKE_CXX_COMPILER=$(GCC_CXX) $(COMMON_CMAKE_FLAGS)
 CLANG_CMAKE_FLAGS := -DCMAKE_CXX_COMPILER=$(CLANG_CXX) $(COMMON_CMAKE_FLAGS)
 CLANG_FEATURE_CMAKE_FLAGS := -DWITH_API=ON -DUSE_KEENETIC_API=ON
@@ -50,10 +50,11 @@ frontend-api-generate: ## Regenerate frontend API client using the Orval version
 generate: ## Regenerate src/api/generated/api_types.hpp from docs/openapi.yaml (requires Node.js)
 	bash build_scripts/generate_api_types.sh
 
+TEST_ARGS ?=
 test: ## Build and run unit tests (doctest)
 	cmake -S . -B $(GCC_BUILD_DIR) $(GCC_CMAKE_FLAGS) -DBUILD_TESTS=ON
 	cmake --build $(GCC_BUILD_DIR) --parallel $(BUILD_JOBS) --target keen-pbr-sx keen-pbr-sx-tests crash-diagnostics-smoke
-	KEEN_PBR_TEST_DNSMASQ="$$(command -v dnsmasq || true)" $(GCC_BUILD_DIR)/tests/keen-pbr-sx-tests
+	KEEN_PBR_TEST_DNSMASQ="$$(command -v dnsmasq || true)" $(GCC_BUILD_DIR)/tests/keen-pbr-sx-tests $(TEST_ARGS)
 	$(GCC_BUILD_DIR)/tests/crash-diagnostics-smoke
 	python3 -m unittest tests/integration/test_case_engine.py
 	python3 -m unittest tests/integration/test_netns_harness.py

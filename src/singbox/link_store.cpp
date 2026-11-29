@@ -1415,10 +1415,16 @@ SingboxLinkService::ConfigWrite SingboxLinkService::write_checked_config(const n
         ::unlink(candidate.c_str());
         throw;
     }
-    ::unlink(candidate.c_str());
-    const bool had_config = backup_file(paths_.singbox_config);
-    write_private(paths_.singbox_config, body);
-    return ConfigWrite{had_config, false};
+    try {
+        const bool had_config = backup_file(paths_.singbox_config);
+        if (::rename(candidate.c_str(), paths_.singbox_config.c_str()) != 0) {
+            throw std::runtime_error("cannot activate checked sing-box config");
+        }
+        return ConfigWrite{had_config, false};
+    } catch (...) {
+        ::unlink(candidate.c_str());
+        throw;
+    }
 }
 
 void SingboxLinkService::write_store(const std::string& path, const SingboxStore& store) {
@@ -1536,7 +1542,7 @@ SingboxApplyResult SingboxLinkService::persist(const SingboxStore& previous, Sin
         } catch (const std::exception& error) {
             if (reload_must_succeed) {
                 if (wrote_store) {
-                            restore_backup(paths_.store, had_store);
+                    restore_backup(paths_.store, had_store);
                 }
                 restore_backup(active_config, written.had_config);
                 throw;

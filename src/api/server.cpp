@@ -512,13 +512,13 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         const auto colon = decoded.find(':');
         const bool valid = colon != std::string::npos && decoded.substr(0, colon) == "admin" &&
                            auth::verify_password(decoded.substr(colon + 1), password_hash);
+        check.failed = !valid;
         if (valid) {
             const std::lock_guard lock(impl_->auth_mutex);
             if (impl_->security_generation != security_generation) return false;
             impl_->basic_cache_hash = header_hash;
             impl_->basic_cache_expires = std::chrono::steady_clock::now() + std::chrono::minutes(5);
         }
-        check.failed = !valid;
         return valid;
     };
     impl_->request_authenticated = request_authenticated;

@@ -72,6 +72,19 @@ add_link_options(-rdynamic)
 # Enrich nlohmann::json exception messages with JSON Pointer context.
 add_compile_definitions(JSON_DIAGNOSTICS=1)
 
+# Host-only instrumentation, never enabled for router packages.
+set(KEEN_PBR_SANITIZER "" CACHE STRING "Host sanitizer: address,undefined or thread")
+if(KEEN_PBR_SANITIZER)
+  if(CMAKE_CROSSCOMPILING OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    message(FATAL_ERROR "Sanitizers require a native Clang or GCC build")
+  endif()
+  if(NOT KEEN_PBR_SANITIZER MATCHES "^(address,undefined|thread)$")
+    message(FATAL_ERROR "Unsupported KEEN_PBR_SANITIZER")
+  endif()
+  add_compile_options("-fsanitize=${KEEN_PBR_SANITIZER}" -fno-sanitize-recover=all)
+  add_link_options("-fsanitize=${KEEN_PBR_SANITIZER}")
+endif()
+
 # Options
 option(WITH_API "Build with REST API support (cpp-httplib)" ON)
 option(WITH_DOH "Build the DNS-over-HTTPS client (uses the already linked libcurl; DNS server type: doh)" ON)
