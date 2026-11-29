@@ -11,10 +11,10 @@ using namespace keen_pbr3;
 namespace {
 
 struct TestStatusSnapshot {
-  api::HealthResponse service;
-  api::RuntimeOutboundsResponse outbounds;
-  api::RuntimeInterfaceInventoryResponse interfaces;
-  api::HealthIssuesResponse issues;
+  api::HealthResponse service{};
+  api::RuntimeOutboundsResponse outbounds{};
+  api::RuntimeInterfaceInventoryResponse interfaces{};
+  api::HealthIssuesResponse issues{};
   nlohmann::json routing = {{"overall", "ok"}};
   nlohmann::json auth = {{"enabled", false}, {"device_name", ""}};
   nlohmann::json config = {{"revision", 1}};
@@ -40,6 +40,7 @@ TestStatusSnapshot make_snapshot(std::string version = "1",
   snapshot.service.os_version = "test";
   snapshot.service.build_variant = "test";
   snapshot.service.config_is_draft = false;
+  snapshot.service.rollback_available = false;
   snapshot.outbounds.outbounds.resize(outbound_count);
   for (size_t i = 0; i < outbound_count; ++i) {
     auto &outbound = snapshot.outbounds.outbounds[i];
@@ -72,6 +73,7 @@ TEST_CASE("status stream queues one snapshot before changes") {
 
   const auto first = pop(subscription);
   CHECK(first.rfind("event: snapshot\n", 0) == 0);
+  CHECK(first.find("\"rollback_available\":false") != std::string::npos);
   CHECK(queued(subscription) == 0);
 
   current.service.version = "2";

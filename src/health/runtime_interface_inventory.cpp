@@ -16,7 +16,7 @@ api::RuntimeInterfaceInventoryStatusEnum map_interface_status(bool admin_up) {
 
 api::RuntimeInterfaceInventoryEntry build_runtime_interface_inventory_entry(
     DumpedInterface dumped) {
-    api::RuntimeInterfaceInventoryEntry entry;
+    api::RuntimeInterfaceInventoryEntry entry{};
     entry.name = std::move(dumped.name);
     entry.status = map_interface_status(dumped.admin_up);
     entry.admin_up = dumped.admin_up;
@@ -41,7 +41,7 @@ api::RuntimeInterfaceInventoryEntry build_runtime_interface_inventory_entry(
 
 api::RuntimeInterfaceInventoryResponse build_runtime_interface_inventory_response(
     std::vector<DumpedInterface> dumped_interfaces) {
-    api::RuntimeInterfaceInventoryResponse response;
+    api::RuntimeInterfaceInventoryResponse response{};
 
     for (auto& dumped : dumped_interfaces) {
         response.interfaces.push_back(

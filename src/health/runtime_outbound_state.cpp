@@ -197,14 +197,14 @@ api::RuntimeOutboundStateElement build_interface_outbound_state(const Outbound& 
                                                                 const std::vector<RuleSpec>& policy_rules,
                                                                 const std::vector<DumpedRoute>& routes,
                                                                 const std::vector<DumpedRoute>& main_routes) {
-    api::RuntimeOutboundStateElement state;
+    api::RuntimeOutboundStateElement state{};
     state.tag = outbound.tag;
     state.type = outbound.type;
 
     const auto table_id = outbound_table_id(outbound_marks, policy_rules, outbound.tag);
     const DumpedRoute* primary_route = find_primary_default_route(routes, table_id);
 
-    api::RuntimeInterfaceState interface_state;
+    api::RuntimeInterfaceState interface_state{};
     interface_state.outbound_tag = outbound.tag;
     interface_state.interface_name = outbound.interface;
     const bool reachable = is_interface_outbound_reachable(outbound, main_routes);
@@ -233,7 +233,7 @@ api::RuntimeOutboundStateElement build_table_outbound_state(const Outbound& outb
                                                             const OutboundMarkMap& outbound_marks,
                                                             const std::vector<RuleSpec>& policy_rules,
                                                             const std::vector<DumpedRoute>& routes) {
-    api::RuntimeOutboundStateElement state;
+    api::RuntimeOutboundStateElement state{};
     state.tag = outbound.tag;
     state.type = outbound.type;
 
@@ -253,7 +253,7 @@ api::RuntimeOutboundStateElement build_urltest_outbound_state(const Config& conf
                                                               const std::map<std::string, std::string>& applied_selections,
                                                               const std::vector<DumpedRoute>& routes,
                                                               const UrltestStateLookupFn& urltest_state_lookup) {
-    api::RuntimeOutboundStateElement state;
+    api::RuntimeOutboundStateElement state{};
     state.tag = outbound.tag;
     state.type = outbound.type;
 
@@ -291,7 +291,7 @@ api::RuntimeOutboundStateElement build_urltest_outbound_state(const Config& conf
             continue;
         }
 
-        api::RuntimeInterfaceState interface_state;
+        api::RuntimeInterfaceState interface_state{};
         interface_state.outbound_tag = child->tag;
         interface_state.interface_name = child->interface;
         const bool is_active = balance
@@ -366,7 +366,7 @@ api::RuntimeOutboundsResponse build_runtime_outbounds_response_from_routes(
     const std::map<std::string, std::string>& applied_urltest_selections,
     const std::vector<DumpedRoute>& routes,
     const UrltestStateLookupFn& urltest_state_lookup) {
-    api::RuntimeOutboundsResponse response;
+    api::RuntimeOutboundsResponse response{};
     static const std::vector<Outbound> empty_outbounds;
     const auto& outbounds = config.outbounds.has_value()
         ? *config.outbounds
@@ -398,7 +398,7 @@ api::RuntimeOutboundsResponse build_runtime_outbounds_response_from_routes(
                 break;
             case OutboundType::BLACKHOLE:
             case OutboundType::IGNORE: {
-                api::RuntimeOutboundStateElement state;
+                api::RuntimeOutboundStateElement state{};
                 state.tag = outbound.tag;
                 state.type = outbound.type;
                 state.status = api::RuntimeOutboundStatusEnum::HEALTHY;

@@ -40,7 +40,7 @@ nlohmann::json lifecycle_operation_json(const LifecycleOperationSnapshot& operat
 } // namespace
 
 api::HealthResponse build_health_response(const ServiceHealthState& service_health) {
-        api::HealthResponse resp;
+        api::HealthResponse resp{};
         resp.version = KEEN_PBR3_VERSION_STRING;
         resp.build = KEEN_PBR3_VERSION_RELEASE_STRING;
         resp.status = service_health.status;
@@ -65,7 +65,7 @@ api::HealthResponse build_health_response(const ServiceHealthState& service_heal
 }
 
 api::DnsmasqHealth to_dnsmasq_health(const DnsmasqStatus& status) {
-    api::DnsmasqHealth health;
+    api::DnsmasqHealth health{};
     health.mode = status.mode;
     switch (status.state) {
     case DnsmasqSyncState::Disabled: health.state = api::State::DISABLED; break;
