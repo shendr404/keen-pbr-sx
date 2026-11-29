@@ -19,7 +19,7 @@ using HeaderList = std::unique_ptr<curl_slist, SlistDeleter>;
 // urltest probes mutate their per-transfer response-header maps. All callers
 // use this process-wide transport, so serialize the complete easy-handle
 // lifetime rather than allowing callbacks from separate transfers to overlap.
-std::mutex http_transport_mutex;
+std::timed_mutex http_transport_mutex;
 
 [[noreturn]] void fail(CURLcode code, const char* operation) {
     throw HttpTransportError(std::string(operation) + ": " + curl_easy_strerror(code));
@@ -87,13 +87,22 @@ void restrict_protocols(CURL* curl) {
 } // namespace
 
 HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& request) {
-    std::unique_lock<std::mutex> lock(http_transport_mutex, std::defer_lock);
+    const auto started_wait = std::chrono::steady_clock::now();
+    const auto budget = std::chrono::milliseconds(request.timeout_ms > 0 ? request.timeout_ms : 30000);
+    const auto deadline = started_wait + budget;
+    std::unique_lock<std::timed_mutex> lock(http_transport_mutex, std::defer_lock);
     if (request.skip_if_busy) {
         if (!lock.try_lock()) throw HttpTransportError("HTTP transport is busy");
     } else {
-        lock.lock();
+        while (!lock.try_lock_for(std::chrono::milliseconds(25))) {
+            if (request.cancelled && request.cancelled()) throw HttpTransportError("HTTP request cancelled");
+            if (std::chrono::steady_clock::now() >= deadline) throw HttpTransportError("HTTP transport wait timed out");
+        }
     }
 
+    if (request.cancelled && request.cancelled()) throw HttpTransportError("HTTP request cancelled");
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) throw HttpTransportError("HTTP transport wait timed out");
     EasyHandle curl(curl_easy_init());
     if (!curl) throw HttpTransportError("Failed to initialize curl handle");
     HttpTransportResponse response;
@@ -101,7 +110,7 @@ HttpTransportResponse LibcurlHttpTransport::perform(const HttpTransportRequest& 
     char error_buffer[CURL_ERROR_SIZE] = {};
     setopt(curl.get(), CURLOPT_URL, request.url.c_str());
     setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
-    setopt(curl.get(), CURLOPT_TIMEOUT_MS, request.timeout_ms);
+    setopt(curl.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(remaining));
     if (request.cancelled) {
         setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
         setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, transfer_progress);

@@ -34,6 +34,8 @@ void set_sse_response(httplib::Response& response,
                 return true;
             }
             std::string frame;
+            bool closed = false;
+            bool heartbeat = false;
             {
                 KPBR_UNIQUE_LOCK(lock, subscription->mutex);
                 if (!subscription->closed && subscription->messages.empty()) {
@@ -44,13 +46,17 @@ void set_sse_response(httplib::Response& response,
                     frame = std::move(subscription->messages.front());
                     subscription->messages.pop_front();
                 } else if (subscription->closed) {
-                    sink.done();
-                    return true;
+                    closed = true;
                 } else {
-                    return sink.write(kHeartbeatFrame.data(), kHeartbeatFrame.size());
+                    heartbeat = true;
                 }
             }
 
+            if (closed) {
+                sink.done();
+                return true;
+            }
+            if (heartbeat) return sink.write(kHeartbeatFrame.data(), kHeartbeatFrame.size());
             if (formatter) {
                 frame = formatter(std::move(frame));
             }

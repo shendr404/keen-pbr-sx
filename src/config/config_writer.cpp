@@ -44,6 +44,7 @@ void write_all(int fd, const std::string& body) {
             if (errno == EINTR) continue;
             throw errno_error("Cannot write config file");
         }
+        if (written == 0) throw std::runtime_error("Config write made no progress");
         offset += static_cast<size_t>(written);
     }
 }
@@ -68,6 +69,7 @@ void copy_all(int destination_fd, int source_fd) {
                 if (errno == EINTR) continue;
                 throw errno_error("Cannot write config file");
             }
+            if (written == 0) throw std::runtime_error("Config copy made no progress");
             written_total += written;
         }
         offset += count;

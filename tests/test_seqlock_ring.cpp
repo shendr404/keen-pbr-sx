@@ -3,6 +3,7 @@
 #include "../src/intercept/seqlock_ring.hpp"
 
 #include <atomic>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -155,4 +156,21 @@ TEST_CASE("seqlock ring: 32-bit words keep seq, updates and overwrites exact") {
     CHECK(consistent(r));
     CHECK(ring.peek(10, r) == Ring32::Peek::Lost);
     CHECK(ring.peek(101, r) == Ring32::Peek::Pending);
+}
+
+TEST_CASE("seqlock ring: throwing mutation releases slot and preserves record") {
+    Ring ring;
+    Rec rec;
+    stamp_rec(rec, 1);
+    const auto seq = ring.push(rec);
+    CHECK_THROWS_AS(ring.update(seq, [](Rec& r) -> bool {
+        stamp_rec(r, 2);
+        throw std::runtime_error("mutation failed");
+    }), std::runtime_error);
+    Rec out;
+    REQUIRE(ring.peek(seq, out) == Ring::Peek::Ok);
+    CHECK(out.key == 1);
+    CHECK(ring.update(seq, [](Rec& r) { stamp_rec(r, 3); return true; }));
+    REQUIRE(ring.peek(seq, out) == Ring::Peek::Ok);
+    CHECK(out.key == 3);
 }

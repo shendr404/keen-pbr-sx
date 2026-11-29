@@ -5,7 +5,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
@@ -34,6 +34,9 @@ jobs:
 
   release:
     name: Publish GitHub Release
+    permissions:
+      contents: write
+      actions: read
     needs: keenetic
     runs-on: ubuntu-24.04
     steps:
