@@ -42,6 +42,7 @@ jobs:
           sudo apt-get install -y \
             cmake \
             g++ \
+            ccache \
             pkg-config \
             libcurl4-openssl-dev \
             libnl-3-dev \
@@ -69,8 +70,20 @@ jobs:
           echo "KEEN_PBR_XRAY_BIN=$RUNNER_TEMP/xray/xray" >> "$GITHUB_ENV"
           echo "KEEN_PBR_REQUIRE_XRAY=1" >> "$GITHUB_ENV"
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: native-gcc-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: native-gcc-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Run doctest
-        run: make -j2 BUILD_JOBS=2 test
+        env:
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
+        run: |
+          jobs=$(nproc)
+          jobs=$((jobs > 1 ? jobs - 1 : 1))
+          make -j"$jobs" BUILD_JOBS="$jobs" test EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          ccache -s
 
   sanitizers:
     runs-on: ubuntu-24.04
@@ -87,11 +100,18 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev libnl-3-dev libnl-route-3-dev libunwind-dev zlib1g-dev busybox
+          sudo apt-get install -y cmake g++ ccache pkg-config libcurl4-openssl-dev libnl-3-dev libnl-route-3-dev libunwind-dev zlib1g-dev busybox
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: sanitizer-v1-${{ matrix.sanitizer }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: sanitizer-v1-${{ matrix.sanitizer }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and run instrumented unit tests
         env:
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
           TSAN_OPTIONS: halt_on_error=1
         run: |
-          make -j2 BUILD_JOBS=2 test EXTRA_CMAKE_FLAGS="-DKEEN_PBR_SANITIZER=${{ matrix.sanitizer }}" TEST_ARGS="--test-case-exclude=*crash*"
+          make -j2 BUILD_JOBS=2 test EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKEEN_PBR_SANITIZER=${{ matrix.sanitizer }}" TEST_ARGS="--test-case-exclude=*crash*"

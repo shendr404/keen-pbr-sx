@@ -29,7 +29,22 @@ FEED_PKG_DIR=$(find package -type d -path '*/keen-pbr-sx' | grep '/package/feeds
 cp "$WORKSPACE/version.mk" "$FEED_PKG_DIR/version.mk"
 cat "$WORKSPACE/packages/keenetic/packages.config" >> .config
 make defconfig
+CCACHE_LAUNCHER=
+if [ -n "${CCACHE_DIR:-}" ]; then
+    if ! command -v ccache >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ccache || true
+    fi
+    if command -v ccache >/dev/null 2>&1; then
+        CCACHE_LAUNCHER="$(command -v ccache)"
+        export CCACHE_COMPILERCHECK=content
+        export CCACHE_MAXSIZE=500M
+        ccache -z
+    else
+        echo "ccache unavailable; continuing without compiler cache" >&2
+    fi
+fi
 make package/keen-pbr-sx/compile V=s "-j$(nproc)" \
+    KEEN_PBR_CCACHE="$CCACHE_LAUNCHER" \
     KEEN_PBR_SRC="$WORKSPACE" \
     KEEN_PBR_FRONTEND_DIST="$FRONTEND_DIST" \
     KEEN_PBR_RELEASE="$KEEN_PBR_RELEASE" \
@@ -37,3 +52,4 @@ make package/keen-pbr-sx/compile V=s "-j$(nproc)" \
     KEEN_PBR_GIT_BRANCH="$KEEN_PBR_GIT_BRANCH" \
     KEEN_PBR_TARGET_VERSION="${KEENETIC_VERSION:-unknown}" \
     KEEN_PBR_TARGET_ARCH="${KEENETIC_CONFIG:-unknown}"
+if [ -n "$CCACHE_LAUNCHER" ]; then ccache -s; fi

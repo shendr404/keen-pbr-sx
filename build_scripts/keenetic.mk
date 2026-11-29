@@ -5,6 +5,7 @@
 #   KEENETIC_VERSION       — Keenetic channel version for build/packages layout
 #   KEENETIC_DOCKER_IMAGE  — Docker image to use for building (default: derived from config)
 
+KEENETIC_CCACHE_DIR   ?=
 KEENETIC_CONFIG       ?=
 KEENETIC_VERSION      ?=
 KEENETIC_DOCKER_IMAGE ?= ghcr.io/maksimkurb/entware-builder:$(KEENETIC_CONFIG)
@@ -25,6 +26,7 @@ keenetic-packages: ## Build Keenetic packages inside Entware Docker container
 	  -e KEEN_PBR_RELEASE_OVERRIDE="$(KEEN_PBR_RELEASE)" \
 	  -e KEENETIC_CONFIG="$(KEENETIC_CONFIG)" \
 	  -e KEENETIC_VERSION="$(KEENETIC_VERSION)" \
+	  $(if $(strip $(KEENETIC_CCACHE_DIR)),-v "$(abspath $(KEENETIC_CCACHE_DIR)):/ccache" -e CCACHE_DIR=/ccache,) \
 	  -v "$(abspath .):/workspace" \
 	  "$(KEENETIC_DOCKER_IMAGE)" \
 	  -lc 'set -e; \
