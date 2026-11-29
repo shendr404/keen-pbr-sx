@@ -263,6 +263,11 @@ set_target_properties(keen-pbr-sx-tests PROPERTIES
 )
 
 target_compile_definitions(keen-pbr-sx-tests PRIVATE KEEN_PBR3_TESTING)
+# Allocation-counting benchmarks replace global new/delete. Keep the real
+# allocator interceptors available to ASan/TSan in instrumented builds.
+if(KEEN_PBR_SANITIZER)
+  target_compile_definitions(keen-pbr-sx-tests PRIVATE KEEN_PBR_SANITIZED_TESTS)
+endif()
 
 # Reuse include paths from the main target so generated headers such as
 # <keen-pbr-sx/version.hpp> are always visible to tests.

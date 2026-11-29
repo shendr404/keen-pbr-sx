@@ -103,6 +103,7 @@ private:
         std::uint8_t head[2];
         if (::recv(conn, head, 2, MSG_WAITALL) != 2) return;
         const std::size_t len = static_cast<std::size_t>((head[0] << 8) | head[1]);
+        if (len < 12) return;
         Bytes query(len);
         if (::recv(conn, query.data(), len, MSG_WAITALL) != static_cast<ssize_t>(len)) return;
         ++tcp_hits_;
