@@ -181,10 +181,47 @@ void RoutingReconciler::reconcile(const std::vector<RouteSpec>& desired_routes,
                                                  return same_rule(desired, actual) &&
                                                         actual.family == family;
                                              });
-            if (!present) netlink_.add_rule_for_family(desired, family);
+            if (present) continue;
+            const auto result = netlink_.add_rule_for_family(desired, family);
+            if (result == RuleAddResult::Created) continue;
+
+            // Some kernels reject a new lookup at an occupied priority even
+            // when its table differs. An EEXIST is not proof of installation.
+            auto refreshed = netlink_.dump_policy_rules(family);
+            const auto matches = [&](const DumpedRule& actual) {
+                return actual.family == family && same_rule(desired, actual);
+            };
+            if (std::any_of(refreshed.begin(), refreshed.end(), matches)) continue;
+
+            // Remove only an explicitly tracked obsolete lookup for this
+            // same selector/priority. The terminal guard remains installed.
+            for (const auto& stale : refreshed) {
+                if (stale.family != family || stale.action != RuleAction::lookup ||
+                    desired.action != RuleAction::lookup ||
+                    stale.priority != desired.priority ||
+                    stale.fwmark != desired.fwmark || stale.fwmask != desired.fwmask ||
+                    stale.table == desired.table) continue;
+                const bool tracked = std::any_of(previous_rules.begin(), previous_rules.end(),
+                    [&](const RuleSpec& previous) { return same_rule(previous, stale); });
+                if (!tracked && !rule_in_namespace(stale, ns)) continue;
+                const bool still_wanted = std::any_of(desired_rules.begin(), desired_rules.end(),
+                    [&](const RuleSpec& candidate) { return same_rule(candidate, stale); });
+                if (still_wanted) continue;
+                RuleSpec old{stale.fwmark, stale.fwmask, stale.table,
+                             stale.priority, stale.family, stale.action};
+                netlink_.delete_rule_for_family(old, family);
+            }
+            (void)netlink_.add_rule_for_family(desired, family);
+            refreshed = netlink_.dump_policy_rules(family);
+            if (!std::any_of(refreshed.begin(), refreshed.end(), matches)) {
+                throw NetlinkError("Desired policy rule absent after add in table " +
+                                   std::to_string(desired.table));
+            }
         }
     }
-    for (const auto& actual : actual_rules) {
+    // Re-read after the add/replace phase: an obsolete rule may already
+    // have been removed to resolve EEXIST.
+    for (const auto& actual : netlink_.dump_policy_rules()) {
         const bool tracked =
             rule_namespace_owned(actual, desired_rules) ||
             std::any_of(previous_rules.begin(), previous_rules.end(),

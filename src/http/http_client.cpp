@@ -1,6 +1,7 @@
 #include "http_client.hpp"
 
 #include <cctype>
+#include <utility>
 
 namespace keen_pbr3 {
 HttpError::HttpError(const std::string& message, long status_code)
@@ -74,7 +75,7 @@ std::string HttpClient::post_json(const std::string& url, const std::string& bod
     try {
         auto response = transport_->perform(request);
         throw_for_status(response.status_code);
-        return response.body;
+        return std::move(response.body);
     } catch (const HttpTransportError& error) {
         throw HttpError(error.what());
     }
@@ -87,11 +88,11 @@ ConditionalDownloadResult HttpClient::download_conditional(
     if (!if_none_match.empty()) request.headers.push_back("If-None-Match: " + if_none_match);
     if (!if_modified_since.empty()) request.headers.push_back("If-Modified-Since: " + if_modified_since);
     try {
-        const auto response = transport_->perform(request);
+        auto response = transport_->perform(request);
         ConditionalDownloadResult result;
         result.not_modified = response.status_code == 304;
         if (!result.not_modified) throw_for_status(response.status_code);
-        if (!result.not_modified) result.body = response.body;
+        if (!result.not_modified) result.body = std::move(response.body);
         const auto etag = response.headers.find("etag");
         if (etag != response.headers.end()) result.etag = etag->second;
         const auto modified = response.headers.find("last-modified");

@@ -3,6 +3,7 @@
 #include "../log/logger.hpp"
 
 #include <chrono>
+#include <thread>
 
 namespace keen_pbr3 {
 
@@ -47,10 +48,9 @@ void log_lock_event(std::string_view event,
               duration_ms);
 }
 
-template<typename LockFn, typename TryLockFn, typename TimedTryLockFn>
+template<typename LockFn, typename TryLockFn>
 void lock_with_trace(LockFn lock_fn,
                      TryLockFn try_lock_fn,
-                     TimedTryLockFn timed_try_lock_fn,
                      const char* mutex_name,
                      const char* mode,
                      const char* file,
@@ -69,15 +69,17 @@ void lock_with_trace(LockFn lock_fn,
     }
 
     const auto started_at = mono_ms_now();
-    do {
-        log_lock_event("lock_waiting",
-                       mutex_name,
-                       mode,
-                       file,
-                       line,
-                       function,
-                       mono_ms_now() - started_at);
-    } while (!timed_try_lock_fn());
+    auto next_progress = started_at;
+    while (true) {
+        const auto now = mono_ms_now();
+        if (now >= next_progress) {
+            log_lock_event("lock_waiting", mutex_name, mode, file, line, function, now - started_at);
+            next_progress = now + static_cast<std::uint64_t>(kWaitProgressInterval.count());
+        }
+        // Only debug-mode contention takes this bounded polling path.
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (try_lock_fn()) break;
+    }
     const auto waited_ms = mono_ms_now() - started_at;
     if (waited_ms >= static_cast<std::uint64_t>(kSlowLockWait.count())) {
         log_lock_event("lock_acquired_slow", mutex_name, mode, file, line, function, waited_ms);
@@ -109,7 +111,6 @@ void TracedMutex::lock(const char* mutex_name,
     lock_with_trace(
         [this]() { mutex_.lock(); },
         [this]() { return mutex_.try_lock(); },
-        [this]() { return mutex_.try_lock_for(kWaitProgressInterval); },
         mutex_name,
         "exclusive",
         file,
@@ -128,7 +129,6 @@ void TracedSharedMutex::lock(const char* mutex_name,
     lock_with_trace(
         [this]() { mutex_.lock(); },
         [this]() { return mutex_.try_lock(); },
-        [this]() { return mutex_.try_lock_for(kWaitProgressInterval); },
         mutex_name,
         "exclusive",
         file,
@@ -147,7 +147,6 @@ void TracedSharedMutex::lock_shared(const char* mutex_name,
     lock_with_trace(
         [this]() { mutex_.lock_shared(); },
         [this]() { return mutex_.try_lock_shared(); },
-        [this]() { return mutex_.try_lock_shared_for(kWaitProgressInterval); },
         mutex_name,
         "shared",
         file,
@@ -207,10 +206,11 @@ void TracedUniqueLock::unlock() {
     if (!owns_lock_) {
         return;
     }
+    const auto acquired = acquired_at_ms_;
     mutex_->unlock();
-    log_lock_release(mutex_name_, "exclusive", file_, line_, function_, acquired_at_ms_);
     owns_lock_ = false;
     acquired_at_ms_ = 0;
+    log_lock_release(mutex_name_, "exclusive", file_, line_, function_, acquired);
 }
 
 bool TracedUniqueLock::owns_lock() const {
@@ -265,10 +265,11 @@ void TracedSharedUniqueLock::unlock() {
     if (!owns_lock_) {
         return;
     }
+    const auto acquired = acquired_at_ms_;
     mutex_->unlock();
-    log_lock_release(mutex_name_, "exclusive", file_, line_, function_, acquired_at_ms_);
     owns_lock_ = false;
     acquired_at_ms_ = 0;
+    log_lock_release(mutex_name_, "exclusive", file_, line_, function_, acquired);
 }
 
 bool TracedSharedUniqueLock::owns_lock() const {

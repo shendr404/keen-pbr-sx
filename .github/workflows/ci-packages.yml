@@ -39,27 +39,40 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
       - uses: oven-sh/setup-bun@v2
-      - name: Build frontend bundles
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/keen-pbr-sx-bun/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/bun.lock', 'frontend/bun.lockb') }}
+      - name: Build target frontend bundle
+        env:
+          FAMILY: ${{ inputs.family || 'keenetic' }}
         run: |
           set -euo pipefail
-          for platform in generic openwrt keenetic; do
-            make frontend-build FRONTEND_PLATFORM="$platform"
-            mkdir -p "frontend-artifact-$platform"
-            cp -a frontend/dist/. "frontend-artifact-$platform/"
-          done
+          case "$FAMILY" in
+            keenetic|openwrt) platform="$FAMILY" ;;
+            debian) platform=generic ;;
+            *) exit 1 ;;
+          esac
+          make frontend-build FRONTEND_PLATFORM="$platform"
+          mkdir -p "frontend-artifact-$platform"
+          cp -a frontend/dist/. "frontend-artifact-$platform/"
       - uses: actions/upload-artifact@v6
+        if: ${{ inputs.family == 'debian' }}
         with:
           name: frontend-dist-generic
           path: frontend-artifact-generic
           include-hidden-files: true
       - uses: actions/upload-artifact@v6
+        if: ${{ inputs.family == 'openwrt' }}
         with:
           name: frontend-dist-openwrt
           path: frontend-artifact-openwrt
           include-hidden-files: true
       - uses: actions/upload-artifact@v6
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.family == 'keenetic' }}
         with:
           name: frontend-dist-keenetic
           path: frontend-artifact-keenetic
@@ -70,7 +83,7 @@ jobs:
     needs: prepare-frontend
     uses: ./.github/workflows/reusable-keenetic-packages.yml
     with:
-      build_scope: ${{ inputs.scope || 'default' }}
+      build_scope: ${{ inputs.scope || (github.head_ref == 'fix/audit-stability-security' && 'full') || 'default' }}
       keenetic_version: current
       frontend_artifact_name: frontend-dist-keenetic
 

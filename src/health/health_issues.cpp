@@ -96,7 +96,7 @@ std::string host_warning_title(const HealthWarning& warning, const std::string& 
 
 api::HealthIssue make_issue(std::string key, api::Severity severity, api::Code code,
                             std::string title) {
-    api::HealthIssue issue;
+    api::HealthIssue issue{};
     issue.key = std::move(key);
     issue.severity = severity;
     issue.code = code;
@@ -399,7 +399,7 @@ std::vector<api::KernelCheckElement> collect_kernel_checks(
     const auto add_capability = [&](const std::string& name, bool supported, bool relevant,
                                     bool advisory) {
         if (!relevant) return;
-        api::KernelCheckElement check;
+        api::KernelCheckElement check{};
         check.key = "capability:" + name;
         check.kind = "capability";
         check.feature = name;
@@ -422,7 +422,7 @@ std::vector<api::KernelCheckElement> collect_kernel_checks(
     for (const auto& extension :
          capabilities.xt_extensions.value_or(std::vector<api::XtExtensionHealthElement>{})) {
         const std::string kind = enum_name(extension.kind);
-        api::KernelCheckElement check;
+        api::KernelCheckElement check{};
         check.key = "extension:" + kind + ":" + extension.name;
         check.kind = "extension";
         check.feature = extension.name;
@@ -445,7 +445,7 @@ std::vector<api::KernelCheckElement> collect_kernel_checks(
         // (in place needs Linux 6.12+), so it is neither a check nor an
         // issue; the startup log keeps its result.
         if (!relevant || probe.feature == "nft_timeout_update") continue;
-        api::KernelCheckElement check;
+        api::KernelCheckElement check{};
         check.key = "probe:" + probe.feature;
         check.kind = "probe";
         check.feature = probe.feature;
@@ -467,7 +467,7 @@ std::string dnsmasq_setup_docs_url(std::string_view os_type) {
 }
 
 api::HealthIssuesResponse collect_health_issues(const HealthIssueInputs& inputs) {
-    api::HealthIssuesResponse response;
+    api::HealthIssuesResponse response{};
     auto& issues = response.issues;
 
     if (inputs.intercept) {

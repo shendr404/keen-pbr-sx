@@ -47,7 +47,7 @@ ApiContext make_status_context(SseBroadcaster &broadcaster,
 }
 
 api::HealthResponse api_service_snapshot() {
-  api::HealthResponse snapshot;
+  api::HealthResponse snapshot{};
   snapshot.version = "test";
   snapshot.build = "test";
   snapshot.status = api::HealthResponseStatus::RUNNING;
@@ -55,6 +55,7 @@ api::HealthResponse api_service_snapshot() {
   snapshot.os_version = "test";
   snapshot.build_variant = "test";
   snapshot.config_is_draft = false;
+  snapshot.rollback_available = false;
   return snapshot;
 }
 

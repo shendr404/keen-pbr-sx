@@ -26,7 +26,8 @@ public:
     BlockingExecutor(const BlockingExecutor&) = delete;
     BlockingExecutor& operator=(const BlockingExecutor&) = delete;
 
-    void shutdown();
+    // Cancel pending work only when its callers tolerate broken promises.
+    void shutdown(bool cancel_pending = false);
 
     bool try_post(std::string label,
                   std::function<void()> task,

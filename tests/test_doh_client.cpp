@@ -200,9 +200,11 @@ public:
                     // Header and question, then one A record pointing at the name.
                     std::size_t end = 12;
                     while (end < length && buf[end] != 0) end += buf[end] + 1U;
+                    if (end >= length || length - end < 5) continue;
                     end += 5;
                     const std::uint8_t record[] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4,
                                                    answer_[0], answer_[1], answer_[2], answer_[3]};
+                    if (end > sizeof(buf) - sizeof(record)) continue;
                     std::memcpy(buf + end, record, sizeof(record));
                     buf[6] = 0;
                     buf[7] = 1;  // ANCOUNT

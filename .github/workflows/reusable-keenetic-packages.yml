@@ -88,9 +88,35 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE/frontend/dist"
           mkdir -p "$GITHUB_WORKSPACE/frontend/dist"
           cp -a "$GITHUB_WORKSPACE/frontend-artifact"/. "$GITHUB_WORKSPACE/frontend/dist/"
-      - name: Build packages
+      - name: Resolve prebuilt Entware builder image
+        id: builder
+        env:
+          CONFIG: ${{ matrix.build_env.config_name }}
         run: |
+          set -eu
+          image="ghcr.io/maksimkurb/entware-builder:$CONFIG"
+          docker pull "$image"
+          digest=$(docker image inspect --format '{{.Id}}' "$image")
+          echo "image=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/keenetic-ccache
+          key: keenetic-ccache-v1-${{ matrix.build_env.config_name }}-${{ steps.builder.outputs.image }}-${{ github.sha }}
+          restore-keys: |
+            keenetic-ccache-v1-${{ matrix.build_env.config_name }}-${{ steps.builder.outputs.image }}-
+      - name: Build packages
+        env:
+          KEENETIC_CCACHE_DIR: ${{ runner.temp }}/keenetic-ccache
+          KEENETIC_DOCKER_IMAGE: ${{ steps.builder.outputs.image }}
+        run: |
+          mkdir -p "$KEENETIC_CCACHE_DIR"
           make keenetic-packages KEENETIC_CONFIG="${{ matrix.build_env.config_name }}" KEENETIC_VERSION="${{ inputs.keenetic_version }}"
+      - name: Normalize cache ownership
+        if: always()
+        run: |
+          if [ -d "${{ runner.temp }}/keenetic-ccache" ]; then
+            sudo chown -R "$(id -u):$(id -g)" "${{ runner.temp }}/keenetic-ccache"
+          fi
       - name: Validate full and headless variants
         shell: bash
         run: |

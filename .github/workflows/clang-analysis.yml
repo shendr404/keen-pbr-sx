@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -45,6 +45,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             clang \
+            ccache \
             clangd \
             cmake \
             pipx \
@@ -63,11 +64,22 @@ jobs:
           fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: native-clang-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: native-clang-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Fail on Clang compiler warnings
+        env:
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
         shell: bash
         run: |
           set -euo pipefail
-          make clang-check 2>&1 | tee /tmp/clang-check.log
+          jobs=$(nproc)
+          jobs=$((jobs > 1 ? jobs - 1 : 1))
+          make -j"$jobs" BUILD_JOBS="$jobs" clang-check EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache" 2>&1 | tee /tmp/clang-check.log
+          ccache -s
           if grep -E ':[0-9]+:[0-9]+: warning:' /tmp/clang-check.log >/dev/null; then
             echo "Clang emitted warnings during make clang-check" >&2
             exit 1

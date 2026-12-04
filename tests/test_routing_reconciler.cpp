@@ -2,6 +2,7 @@
 
 #include "../src/routing/routing_reconciler.hpp"
 
+#include <algorithm>
 #include <netinet/in.h>
 #include <stdexcept>
 #include <vector>
@@ -21,10 +22,26 @@ public:
     }
     RuleAddResult add_rule_for_family(const RuleSpec& rule, int family) override {
         added_rules.push_back({rule, family});
+        if (reject_occupied_rule && rule.action == RuleAction::lookup) {
+            for (const auto& existing : rules) {
+                if (existing.family == family && existing.priority == rule.priority &&
+                    existing.fwmark == rule.fwmark && existing.fwmask == rule.fwmask) {
+                    return RuleAddResult::AlreadyPresent;
+                }
+            }
+            rules.push_back({rule.priority, rule.fwmark, rule.fwmask, rule.table, family, rule.action});
+        }
         return RuleAddResult::Created;
     }
     void delete_rule_for_family(const RuleSpec& rule, int family) override {
         deleted_rules.push_back({rule, family});
+        if (reject_occupied_rule) {
+            rules.erase(std::remove_if(rules.begin(), rules.end(), [&](const DumpedRule& existing) {
+                return existing.family == family && existing.priority == rule.priority &&
+                    existing.fwmark == rule.fwmark && existing.fwmask == rule.fwmask &&
+                    existing.table == rule.table && existing.action == rule.action;
+            }), rules.end());
+        }
     }
     std::vector<DumpedRoute> dump_routes_in_table(uint32_t table, int = 0) override {
         std::vector<DumpedRoute> result;
@@ -41,6 +58,7 @@ public:
     std::vector<std::pair<RuleSpec, int>> added_rules;
     std::vector<std::pair<RuleSpec, int>> deleted_rules;
     bool fail_route_delete{false};
+    bool reject_occupied_rule{false};
     RouteAddResult route_add_result{RouteAddResult::Created};
 };
 
@@ -291,6 +309,23 @@ TEST_CASE("RoutingReconciler with nothing desired clears every tracked table") {
     REQUIRE(netlink.deleted_routes.size() == 2);
     CHECK(netlink.rules.empty());
     CHECK(netlink.deleted_rules.empty());
+}
+
+TEST_CASE("RoutingReconciler replaces occupied tracked policy lookup on failover") {
+    FakeRoutingNetlink netlink;
+    netlink.reject_occupied_rule = true;
+    const RuleSpec previous{10, 0xff, 100, 1000, AF_INET};
+    const RuleSpec desired{10, 0xff, 101, 1000, AF_INET};
+    const RuleSpec guard{10, 0xff, 0, 1001, AF_INET, RuleAction::unreachable};
+    netlink.rules = {{1000, 10, 0xff, 100, AF_INET},
+                     {1001, 10, 0xff, 0, AF_INET, RuleAction::unreachable}};
+    RoutingReconciler(netlink).reconcile({}, {desired, guard}, {previous, guard});
+    REQUIRE(netlink.deleted_rules.size() == 1);
+    CHECK(netlink.deleted_rules.front().first.table == 100);
+    REQUIRE(netlink.rules.size() == 2);
+    CHECK(std::any_of(netlink.rules.begin(), netlink.rules.end(), [](const DumpedRule& rule) {
+        return rule.table == 101 && rule.priority == 1000;
+    }));
 }
 
 } // namespace keen_pbr3

@@ -1771,6 +1771,7 @@ TEST_CASE("intercept rebind: a failed background build keeps the published snaps
     CHECK(f.writer.recorded[0].set == "kpbr4d_a");
 }
 
+#ifndef KEEN_PBR_SANITIZED_TESTS
 // ---------------------------------------------------------------- benchmark
 //
 // Test-only allocation counter: every global operator new in this binary bumps
@@ -1905,6 +1906,8 @@ TEST_CASE("intercept bench: DNS hold recording cost per packet [bench]") {
     CHECK(miss.allocs_per_packet == 0.0);
     CHECK(aaaa_ignored.allocs_per_packet == 0.0);
 }
+
+#endif // KEEN_PBR_SANITIZED_TESTS
 
 TEST_CASE("intercept events: list names resolve by snapshot generation") {
     Fixture f;
@@ -2234,6 +2237,7 @@ TEST_CASE("intercept: non-learnable addresses (0.0.0.0, 127/8 loopback) not adde
     CHECK(events[0].not_learned == 3);
 }
 
+#ifndef KEEN_PBR_SANITIZED_TESTS
 TEST_CASE("intercept tcp: DNS TCP bench, UDP paths stay allocation free [bench]") {
     NullSetWriter writer;
     FakeCleanup cleanup;
@@ -2281,3 +2285,4 @@ TEST_CASE("intercept tcp: DNS TCP bench, UDP paths stay allocation free [bench]"
     std::fprintf(stderr, "BENCH tcp multi-segment reply: %llu allocs for 2 segments\n",
                  static_cast<unsigned long long>(g_allocs.load()));
 }
+#endif // KEEN_PBR_SANITIZED_TESTS

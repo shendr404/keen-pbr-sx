@@ -43,6 +43,7 @@ TEST_CASE("proxy links parse without putting secrets in the public preview") {
     CHECK(shadowsocks.protocol == "shadowsocks");
     CHECK(shadowsocks.outbound.at("method") == "aes-256-gcm");
     CHECK(shadowsocks.server == "1.2.3.4");
+    CHECK(shadowsocks.outbound.at("password") == "secret");
 
     CHECK_THROWS_WITH(parse_proxy_link("http://example"), "unsupported proxy scheme");
 }
@@ -54,6 +55,8 @@ TEST_CASE("subscriptions accept a base64 list and clash JSON") {
     REQUIRE(nodes.size() == 1);
     CHECK(nodes[0].link.protocol == "vless");
     CHECK(nodes[0].link.server == "server.example");
+    CHECK(nodes[0].link.outbound.at("uuid") == "11111111-1111-1111-1111-111111111111");
+    CHECK(nodes[0].link.name == "A");
 
     const auto clash = R"({
       "proxies": [
@@ -529,5 +532,25 @@ TEST_CASE("subscription download does not block reads and excludes concurrent up
     CHECK_THROWS_AS(service.remove_node(saved.state["nodes"][0]["id"].get<std::string>()), SingboxBusy);
     release.set_value();
     CHECK(background.get().at(0).at("ok") == true);
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("sing-box validation never replaces the live configuration on failure") {
+    const auto root = std::filesystem::temp_directory_path() / "keen-pbr-singbox-candidate-test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    SingboxPaths paths;
+    paths.store = (root / "links.json").string();
+    paths.singbox_config = (root / "config.json").string();
+    std::ofstream(paths.singbox_config) << "{}";
+    SingboxLinkService service(paths, [&](const std::string& candidate, std::string*) {
+        CHECK(candidate != paths.singbox_config);
+        CHECK(read_file(paths.singbox_config) == "{}");
+        CHECK(read_file(candidate).find("a.example") != std::string::npos);
+        return 1;
+    }, [](const KeeneticSyncRequest&) {}, [] { return true; });
+    CHECK_THROWS(service.add_links({"trojan://pw@a.example:443#test"}, {}));
+    CHECK(read_file(paths.singbox_config) == "{}");
+    CHECK_FALSE(std::filesystem::exists(paths.singbox_config + ".candidate"));
     std::filesystem::remove_all(root);
 }

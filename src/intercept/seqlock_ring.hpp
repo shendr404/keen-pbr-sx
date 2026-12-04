@@ -99,7 +99,14 @@ public:
         }
         Rec rec;
         load(slot, rec);  // we own the slot: nobody else writes it
-        if (!mutate(rec)) {
+        bool changed;
+        try {
+            changed = mutate(rec);
+        } catch (...) {
+            slot.stamp.store(version, std::memory_order_release);
+            throw;
+        }
+        if (!changed) {
             slot.stamp.store(version, std::memory_order_release);  // unchanged payload
             return true;
         }

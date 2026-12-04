@@ -106,18 +106,25 @@ class TestHttpServer {
             throw std::runtime_error("listen failed");
         }
 
-        worker_ = std::thread([this]() { serve(); });
+        try {
+            worker_ = std::thread([this]() { serve(); });
+        } catch (...) {
+            close(listen_fd_);
+            throw;
+        }
     }
 
     ~TestHttpServer() {
         running_.store(false);
         if (listen_fd_ >= 0) {
             shutdown(listen_fd_, SHUT_RDWR);
-            close(listen_fd_);
-            listen_fd_ = -1;
         }
         if (worker_.joinable()) {
             worker_.join();
+        }
+        if (listen_fd_ >= 0) {
+            close(listen_fd_);
+            listen_fd_ = -1;
         }
     }
 
@@ -139,7 +146,13 @@ class TestHttpServer {
                 }
                 continue;
             }
-            handle_client(client_fd);
+            if (running_.load()) {
+                // Bound teardown even if a client connects without sending headers.
+                timeval timeout{1, 0};
+                setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+                setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+                handle_client(client_fd);
+            }
             close(client_fd);
         }
     }
@@ -148,17 +161,18 @@ class TestHttpServer {
         request_count_.fetch_add(1);
         std::string request;
         char buffer[1024];
-        while (request.find("\r\n\r\n") == std::string::npos) {
+        while (running_.load() && request.find("\r\n\r\n") == std::string::npos) {
             const ssize_t n = recv(client_fd, buffer, sizeof(buffer), 0);
             if (n <= 0) {
-                break;
+                return;
             }
             request.append(buffer, static_cast<size_t>(n));
             if (request.size() > 8192) {
-                break;
+                return;
             }
         }
 
+        if (!running_.load()) return;
         std::string path = "/";
         const auto first_space = request.find(' ');
         if (first_space != std::string::npos) {
@@ -188,7 +202,12 @@ class TestHttpServer {
         }
         out << "\r\n" << response.body;
         const auto payload = out.str();
-        (void)send(client_fd, payload.data(), payload.size(), 0);
+        std::size_t sent = 0;
+        while (running_.load() && sent < payload.size()) {
+            const ssize_t n = send(client_fd, payload.data() + sent, payload.size() - sent, MSG_NOSIGNAL);
+            if (n <= 0) break;
+            sent += static_cast<std::size_t>(n);
+        }
     }
 
     std::map<std::string, HttpResponse> routes_;

@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -42,6 +42,7 @@ jobs:
           sudo apt-get install -y \
             cmake \
             g++ \
+            ccache \
             pkg-config \
             libcurl4-openssl-dev \
             libnl-3-dev \
@@ -69,5 +70,76 @@ jobs:
           echo "KEEN_PBR_XRAY_BIN=$RUNNER_TEMP/xray/xray" >> "$GITHUB_ENV"
           echo "KEEN_PBR_REQUIRE_XRAY=1" >> "$GITHUB_ENV"
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: native-gcc-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: native-gcc-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Run doctest
-        run: make test
+        env:
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
+        run: |
+          jobs=$(nproc)
+          jobs=$((jobs > 1 ? jobs - 1 : 1))
+          make -j"$jobs" BUILD_JOBS="$jobs" test EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          ccache -s
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sanitizer: address,undefined
+            cache_id: asan-ubsan
+          - sanitizer: thread
+            cache_id: thread
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ccache pkg-config libcurl4-openssl-dev libnl-3-dev libnl-route-3-dev libunwind-dev zlib1g-dev busybox
+      - uses: actions/cache/restore@v4
+        id: sanitizer-cache
+        with:
+          path: ~/.cache/ccache
+          key: sanitizer-v2-${{ matrix.cache_id }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: sanitizer-v2-${{ matrix.cache_id }}-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build and run instrumented unit tests
+        env:
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPILERCHECK: content
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=0:exitcode=66
+        run: |
+          set -o pipefail
+          mkdir -p sanitizer-reports
+          set +e
+          make -j2 BUILD_JOBS=2 test EXTRA_CMAKE_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKEEN_PBR_SANITIZER=${{ matrix.sanitizer }}" TEST_CRASH_SMOKE=0 TEST_ARGS="--test-case-exclude=*crash*" 2>&1 | tee sanitizer-reports/run.log
+          status=${PIPESTATUS[0]}
+          set -e
+          ccache -s | tee sanitizer-reports/ccache.log
+          if grep -Eq "runtime error:|WARNING: ThreadSanitizer:|ERROR: (Address|Leak)Sanitizer:|FATAL: ThreadSanitizer:|AddressSanitizer:DEADLYSIGNAL" sanitizer-reports/run.log; then
+            echo "Sanitizer diagnostics detected" >&2
+            exit 1
+          fi
+          exit "$status"
+      - uses: actions/cache/save@v4
+        if: ${{ always() && !cancelled() && steps.sanitizer-cache.outputs.cache-primary-key != '' && steps.sanitizer-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.sanitizer-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: sanitizer-report-${{ matrix.cache_id }}
+          path: sanitizer-reports/
+          if-no-files-found: warn
+          retention-days: 7

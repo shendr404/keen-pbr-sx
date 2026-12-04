@@ -4,6 +4,7 @@
 #include "../http/http_transport.hpp"
 
 #include <chrono>
+#include <functional>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -64,7 +65,7 @@ public:
     // failure, retries once on IPv4 inside the same attempt.
     URLTestResult test(const std::string& url, uint32_t fwmark,
                        uint32_t timeout_ms, const RetryConfig& retry,
-                       bool ipv6_enabled = true);
+                       bool ipv6_enabled = true, const std::function<bool()>& cancelled = {});
 
     // Drops the remembered addresses (tests).
     void forget_probe_hosts();
@@ -76,10 +77,11 @@ private:
         std::chrono::steady_clock::time_point refreshed{};
     };
     URLTestResult test_once(const std::string& url, uint32_t fwmark,
-                            uint32_t timeout_ms, HttpIpResolve ip_resolve);
+                            uint32_t timeout_ms, HttpIpResolve ip_resolve,
+                            const std::function<bool()>& cancelled);
     URLTestResult perform_probe(const std::string& url, uint32_t fwmark, uint32_t timeout_ms,
                                 HttpIpResolve ip_resolve, const std::string& pinned_address,
-                                std::string* primary_ip);
+                                std::string* primary_ip, const std::function<bool()>& cancelled);
     std::shared_ptr<HttpTransport> transport_;
     // The probe host (www.gstatic.com) is resolved once through the normal
     // resolver and then remembered. A probe through a broken tunnel must not

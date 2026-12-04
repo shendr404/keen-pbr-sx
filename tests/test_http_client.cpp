@@ -292,3 +292,12 @@ TEST_CASE("url tester bounds the probe timeout") {
     REQUIRE(transport->requests.size() == 1);
     CHECK(transport->requests[0].timeout_ms == static_cast<long>(keen_pbr3::kMaxUrltestProbeTimeoutMs));
 }
+
+TEST_CASE("cancelled URL test does not start a transfer") {
+    auto transport = std::make_shared<FakeTransport>();
+    keen_pbr3::URLTester tester(transport);
+    const auto result = tester.test("https://example.test", 0, 1000, keen_pbr3::RetryConfig{}, true, [] { return true; });
+    CHECK_FALSE(result.success);
+    CHECK(result.error == "probe cancelled");
+    CHECK(transport->calls == 0);
+}

@@ -33,7 +33,8 @@ namespace {
 class CrashAwareTaskQueue final : public httplib::TaskQueue {
 public:
     CrashAwareTaskQueue()
-        : delegate_(CPPHTTPLIB_THREAD_POOL_COUNT, CPPHTTPLIB_THREAD_POOL_MAX_COUNT) {}
+        : delegate_(CPPHTTPLIB_THREAD_POOL_COUNT, CPPHTTPLIB_THREAD_POOL_MAX_COUNT,
+                    CPPHTTPLIB_THREAD_POOL_COUNT) {}
 
     bool enqueue(std::function<void()> fn) override {
         return delegate_.enqueue([fn = std::move(fn)]() mutable {
@@ -407,8 +408,45 @@ struct ApiServer::Impl {
     std::chrono::system_clock::time_point session_expires{};
     std::string basic_cache_hash;
     std::chrono::steady_clock::time_point basic_cache_expires{};
-    unsigned failed_logins{0};
-    std::chrono::steady_clock::time_point failure_window{};
+    struct FailureBucket {
+        unsigned failures{0};
+        std::chrono::steady_clock::time_point expires;
+    };
+    std::unordered_map<std::string, FailureBucket> auth_failures;
+    unsigned active_auth_checks{0};
+
+    // Called with auth_mutex held; shared by Basic and login.
+    bool reserve_auth_check(const std::string& peer) {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = auth_failures.begin(); it != auth_failures.end();) {
+            if (it->second.expires <= now) it = auth_failures.erase(it);
+            else ++it;
+        }
+        if (active_auth_checks >= 1) return false;
+        auto it = auth_failures.find(peer);
+        if (it == auth_failures.end()) {
+            if (auth_failures.size() >= 256) return false;
+            it = auth_failures.emplace(peer, FailureBucket{0, now + std::chrono::minutes(1)}).first;
+        }
+        if (it->second.failures >= 5) return false;
+        ++active_auth_checks;
+        return true;
+    }
+    struct AuthCheck {
+        Impl& impl;
+        const std::string& peer;
+        std::uint64_t generation;
+        bool failed{true};
+        ~AuthCheck() {
+            const std::lock_guard lock(impl.auth_mutex);
+            --impl.active_auth_checks;
+            if (impl.security_generation != generation) return;
+            auto it = impl.auth_failures.find(peer);
+            if (it == impl.auth_failures.end()) return;
+            if (failed) ++it->second.failures;
+            else impl.auth_failures.erase(it);
+        }
+    };
     std::uint64_t security_generation{0};
     std::function<bool(const httplib::Request&)> request_authenticated;
 };
@@ -417,10 +455,10 @@ ApiServerLimits api_server_limits(const ApiConfig& config) {
     ApiServerLimits limits;
     limits.max_request_body_bytes = static_cast<std::size_t>(
         config.max_request_body_bytes.value_or(1024 * 1024));
-    limits.read_timeout_seconds = static_cast<int>(config.read_timeout_seconds.value_or(15));
+    limits.read_timeout_seconds = static_cast<int>(config.read_timeout_seconds.value_or(5));
     limits.write_timeout_seconds = static_cast<int>(config.write_timeout_seconds.value_or(15));
     limits.keep_alive_timeout_seconds = static_cast<int>(
-        config.keep_alive_timeout_seconds.value_or(20));
+        config.keep_alive_timeout_seconds.value_or(5));
     return limits;
 }
 
@@ -466,13 +504,16 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
             const std::lock_guard lock(impl_->auth_mutex);
             password_hash = impl_->password_hash;
             security_generation = impl_->security_generation;
+            if (!impl_->reserve_auth_check(req.remote_addr)) return false;
         }
+        Impl::AuthCheck check{*impl_, req.remote_addr, security_generation};
         const auto decoded_value = decode_basic_base64(header.substr(prefix.size()));
         if (!decoded_value) return false;
         const auto& decoded = *decoded_value;
         const auto colon = decoded.find(':');
         const bool valid = colon != std::string::npos && decoded.substr(0, colon) == "admin" &&
                            auth::verify_password(decoded.substr(colon + 1), password_hash);
+        check.failed = !valid;
         if (valid) {
             const std::lock_guard lock(impl_->auth_mutex);
             if (impl_->security_generation != security_generation) return false;
@@ -486,7 +527,7 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         const auto origin = req.get_header_value("Origin");
         if (origin.empty()) return true;
         const auto host = req.get_header_value("Host");
-        const bool same_origin = origin == "http://" + host;
+        const bool same_origin = origin == "http://" + host || origin == "https://" + host;
         bool auth_enabled = false;
         std::vector<std::string> allowed_origins;
         {
@@ -496,9 +537,7 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         }
         bool allowed = same_origin;
         if (auth_enabled && !allowed) {
-            const bool extension = origin.rfind("chrome-extension://", 0) == 0 ||
-                                   origin.rfind("moz-extension://", 0) == 0;
-            allowed = extension || std::find(allowed_origins.begin(),
+            allowed = std::find(allowed_origins.begin(),
                                               allowed_origins.end(), origin) !=
                                      allowed_origins.end();
         }
@@ -576,27 +615,22 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
         try {
             {
                 const std::lock_guard lock(impl_->auth_mutex);
-                const auto now = std::chrono::steady_clock::now();
-                if (now - impl_->failure_window >= std::chrono::minutes(1)) {
-                    impl_->failure_window = now;
-                    impl_->failed_logins = 0;
-                }
-                if (impl_->failed_logins >= 5) {
+                if (!impl_->reserve_auth_check(req.remote_addr)) {
                     res.status = 429;
                     res.set_header("Retry-After", "60");
                     res.set_content(make_error_json("too many authentication attempts"), "application/json");
                     return;
                 }
             }
+            Impl::AuthCheck check{*impl_, req.remote_addr, security_generation};
             const auto body = nlohmann::json::parse(req.body);
             if (!body.contains("password") || !body["password"].is_string() ||
                 !auth::verify_password(body["password"].get<std::string>(), password_hash)) {
-                const std::lock_guard lock(impl_->auth_mutex);
-                ++impl_->failed_logins;
                 res.status = 401;
                 res.set_content(make_error_json("invalid credentials"), "application/json");
                 return;
             }
+            check.failed = false;
             const auto token = auth::random_token();
             const auto expires = std::chrono::system_clock::now() + std::chrono::hours(24);
             {
@@ -611,7 +645,6 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
                 // There is deliberately only one UI session. A new login invalidates the old token.
                 impl_->session_token_hash = auth::blake2b_hex(token);
                 impl_->session_expires = expires;
-                impl_->failed_logins = 0;
             }
             const auto epoch = std::chrono::duration_cast<std::chrono::seconds>(
                 expires.time_since_epoch()).count();
@@ -637,6 +670,10 @@ ApiServer::ApiServer(const ApiConfig& config, std::string device_name)
     }
 
     impl_->host = listen.substr(0, colon);
+    if ((impl_->host == "0.0.0.0" || impl_->host == "::" || impl_->host == "[::]") &&
+        !impl_->auth_enabled) {
+        Logger::instance().warn("API listens on all interfaces without authentication; restrict access with firewall or enable authentication");
+    }
     std::string port_str = listen.substr(colon + 1);
 
     try {
@@ -678,8 +715,7 @@ void ApiServer::update_runtime_config(const ApiConfig& config,
         impl_->session_expires = {};
         impl_->basic_cache_hash.clear();
         impl_->basic_cache_expires = {};
-        impl_->failed_logins = 0;
-        impl_->failure_window = {};
+        impl_->auth_failures.clear();
     }
 }
 

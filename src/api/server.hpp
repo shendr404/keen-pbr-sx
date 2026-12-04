@@ -20,9 +20,9 @@ namespace keen_pbr3 {
 
 struct ApiServerLimits {
     std::size_t max_request_body_bytes{std::size_t{1024} * 1024U};
-    int read_timeout_seconds{15};
+    int read_timeout_seconds{5};
     int write_timeout_seconds{15};
-    int keep_alive_timeout_seconds{20};
+    int keep_alive_timeout_seconds{5};
 };
 
 ApiServerLimits api_server_limits(const ApiConfig& config);

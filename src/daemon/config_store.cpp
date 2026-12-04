@@ -39,18 +39,22 @@ bool ConfigStore::config_is_draft() const {
 }
 
 void ConfigStore::replace_active(Config active_config, OutboundMarkMap outbound_marks) {
+    ChangeCallback callback;
     {
         KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
         active_config_ = std::move(active_config);
         active_outbound_marks_ = std::move(outbound_marks);
+        ++revision_;
+        callback = change_callback_;
     }
-    notify_changed();
+    if (callback) callback();
 }
 
 void ConfigStore::replace_active_and_clear_staged_if_revision(
     Config active_config,
     OutboundMarkMap outbound_marks,
     std::uint64_t staged_revision) {
+    ChangeCallback callback;
     {
         KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
         active_config_ = std::move(active_config);
@@ -58,17 +62,22 @@ void ConfigStore::replace_active_and_clear_staged_if_revision(
         if (staged_config_.has_value() && staged_revision_ == staged_revision) {
             staged_config_.reset();
         }
+        ++revision_;
+        callback = change_callback_;
     }
-    notify_changed();
+    if (callback) callback();
 }
 
 void ConfigStore::stage_config(Config staged_config) {
+    ChangeCallback callback;
     {
         KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
         staged_config_ = std::move(staged_config);
         ++staged_revision_;
+        ++revision_;
+        callback = change_callback_;
     }
-    notify_changed();
+    if (callback) callback();
 }
 
 std::optional<StagedConfigSnapshot> ConfigStore::staged_snapshot() const {
@@ -78,16 +87,22 @@ std::optional<StagedConfigSnapshot> ConfigStore::staged_snapshot() const {
 }
 
 void ConfigStore::clear_staged() {
+    ChangeCallback callback;
     bool cleared = false;
     {
         KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
         cleared = staged_config_.has_value();
         staged_config_.reset();
+        if (cleared) {
+            ++revision_;
+            callback = change_callback_;
+        }
     }
-    if (cleared) notify_changed();
+    if (callback) callback();
 }
 
 void ConfigStore::clear_staged_if_revision(std::uint64_t revision) {
+    ChangeCallback callback;
     bool cleared = false;
     {
         KPBR_SHARED_UNIQUE_LOCK(lock, mutex_);
@@ -95,8 +110,12 @@ void ConfigStore::clear_staged_if_revision(std::uint64_t revision) {
             staged_config_.reset();
             cleared = true;
         }
+        if (cleared) {
+            ++revision_;
+            callback = change_callback_;
+        }
     }
-    if (cleared) notify_changed();
+    if (callback) callback();
 }
 
 std::uint64_t ConfigStore::revision() const {

@@ -95,7 +95,9 @@ struct FakeTransport final : SetWriterTransport {
             reply = std::move(replies.front());
             replies.erase(replies.begin());
         }
-        if (reply.sleep_ms > 0) {
+        if (reply.sleep_ms == -1) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 2));
+        } else if (reply.sleep_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(reply.sleep_ms));
         }
         if (reply.stale_ack_before && first_seq != 0) {
@@ -736,13 +738,15 @@ TEST_CASE("set_writer: stale ACK before the batch cannot poison its result") {
 TEST_CASE("set_writer: deadline stops before the next datagram") {
     auto transport = std::make_unique<FakeTransport>();
     auto* fake = transport.get();
-    fake->replies = {{{}, ETIMEDOUT, 10}};
+    // Give instrumented message construction time to finish; the fake
+    // consumes the entire remaining budget on its first transaction.
+    fake->replies = {{{}, ETIMEDOUT, -1}};
     auto writer = make_ipset_writer_for_test(std::move(transport));
     std::vector<SetAdd> adds;
     for (int i = 0; i < 129; ++i) adds.push_back(fake_v4("set", static_cast<uint8_t>(i)));
     std::vector<SetAddResult> results(adds.size());
 
-    CHECK_FALSE(writer->add(adds.data(), results.data(), adds.size(), 1));
+    CHECK_FALSE(writer->add(adds.data(), results.data(), adds.size(), 500));
     CHECK(fake->calls.size() == 1);
     CHECK(std::all_of(results.begin(), results.end(),
                       [](SetAddResult result) { return result == SetAddResult::Error; }));

@@ -619,6 +619,16 @@ bool install_for_current_thread() noexcept {
     if (g_alt_stack_installed) {
         return true;
     }
+    // Sanitizers and other runtimes may already own the thread's signal stack.
+    // Replacing it breaks their thread-exit cleanup (ASan attempts to unmap it).
+    stack_t existing{};
+    if (::sigaltstack(nullptr, &existing) != 0) {
+        return false;
+    }
+    if (!(existing.ss_flags & SS_DISABLE)) {
+        g_alt_stack_installed = true;
+        return true;
+    }
     stack_t stack{};
     stack.ss_sp = g_alt_stack.data();
     stack.ss_size = g_alt_stack.size();
