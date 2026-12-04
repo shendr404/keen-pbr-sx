@@ -64,6 +64,7 @@ test: ## Build and run unit tests (doctest)
 	python3 -m unittest tests/test_dns_bench.py
 	sh tests/test_keenetic_raw_policy.sh
 	sh tests/test_keenetic_kernel_modules.sh
+	sh tests/test_keenetic_restart.sh
 	sh tests/test_cleanup_firewall.sh
 	sh tests/test_interface_forward.sh
 	KEEN_PBR_RESOLVER_BIN="$(GCC_BUILD_DIR)/keen-pbr-sx" sh tests/test_dnsmasq_hooks.sh

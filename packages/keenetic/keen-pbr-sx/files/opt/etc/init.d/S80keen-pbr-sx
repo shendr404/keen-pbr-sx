@@ -448,7 +448,13 @@ case "$1" in
     restart|restartall)
         # rc.func's restart cannot be used here: the old daemon's watchdog
         # must be gone before Xray is stopped and the new daemon is started.
-        ( set -- stop; . /opt/etc/init.d/rc.func ) || exit $?
+        # Entware rc.func returns 1 for stop on an already stopped service.
+        # This is normal after opkg prerm, so skip stop in that case. If the
+        # daemon exits between the check and stop, the final wait is authoritative.
+        if pidof "$PROCS" >/dev/null 2>&1; then
+            ( set -- stop; . /opt/etc/init.d/rc.func ) ||
+                log_warn "rc.func stop returned an error; checking daemon state"
+        fi
         if ! wait_for_daemon_stop; then
             exit 1
         fi
