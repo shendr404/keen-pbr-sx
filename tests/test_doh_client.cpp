@@ -338,7 +338,8 @@ std::vector<std::uint16_t> configure_test_listeners(
         ports.clear();
         for (auto& group : groups) {
             do {
-                group.port = free_udp_port();
+                group.port = attempt == 0 && group.port != 0 && ports.empty()
+                                 ? group.port : free_udp_port();
                 REQUIRE(group.port != 0);
             } while (std::find(ports.begin(), ports.end(), group.port) != ports.end());
             ports.push_back(group.port);
@@ -353,6 +354,19 @@ std::vector<std::uint16_t> configure_test_listeners(
 }
 
 } // namespace
+
+TEST_CASE("doh forwarder fixture: retries a port already occupied by TCP") {
+    CurlRuntime curl;
+    FakeDohServer server;
+    DnsBalancer balancer(doh_options());
+    const auto port = configure_test_listeners(
+        balancer, {doh_group(server.port(), {DnsBalancerUpstream::doh(server.url())})}).at(0);
+    REQUIRE(port != server.port());
+    const Bytes query = make_query(0x4242);
+    CHECK(ask_udp(port, query).size() == query.size());
+    CHECK(ask_tcp(port, query).size() == query.size());
+    CHECK(server.requests() == 2);
+}
 
 TEST_CASE("doh forwarder: UDP query is answered through DoH with the client's id") {
     CurlRuntime curl;
@@ -485,7 +499,7 @@ TEST_CASE("doh forwarder: https to a server that does not speak TLS fails the qu
     CurlRuntime curl;
     FakeDohServer not_tls;
     DnsBalancer balancer(doh_options());
-    const auto port = configure_test_listeners(balancer, 
+    const auto port = configure_test_listeners(balancer,
         {doh_group(0, {DnsBalancerUpstream::doh("https://127.0.0.1:" + std::to_string(not_tls.port()) +
                                                    "/dns-query")})},
         doh_settings()).at(0);
@@ -723,9 +737,9 @@ TEST_CASE("doh forwarder: a DoH server with fixed addresses is not looked up and
     CHECK(bootstrap.hits() == 0);
 
     // The same URL without addresses is a server of its own: it is looked up.
-    balancer.configure({doh_group(port, {DnsBalancerUpstream::doh(named_doh_url(doh), "", {"127.0.0.1"}),
-                                         DnsBalancerUpstream::doh(named_doh_url(doh))})},
-                       settings);
+    REQUIRE(balancer.configure({doh_group(port, {DnsBalancerUpstream::doh(named_doh_url(doh), "", {"127.0.0.1"}),
+                                                 DnsBalancerUpstream::doh(named_doh_url(doh))})},
+                               settings).empty());
     REQUIRE(ask_udp(port, make_query(6)).size() > 12);
     for (int i = 0; i < 100 && bootstrap.hits() == 0; ++i) std::this_thread::sleep_for(20ms);
     CHECK(bootstrap.hits() >= 1);
@@ -747,7 +761,7 @@ TEST_CASE("doh forwarder: a new list of bootstrap servers looks the hosts up aga
     const int first_hits = first.hits();
 
     settings.bootstrap = {bootstrap_at(second, "second")};
-    balancer.configure(groups, settings);
+    REQUIRE(balancer.configure(groups, settings).empty());
     for (int i = 0; i < 100 && second.hits() == 0; ++i) std::this_thread::sleep_for(20ms);
     CHECK(second.hits() >= 1);
     CHECK(first.hits() == first_hits);
